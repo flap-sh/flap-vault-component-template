@@ -21,3 +21,10 @@ export * from "./miniAppRoutingTypes";
 export * from "./flapChainRuntime";
 
 export { parseAppWalletContracts } from "./appWalletPolicy.mjs";
+export { createZerozkWalletHost } from "./zerozkWalletHost";
+export type {
+  ZerozkWalletHost,
+  ZerozkWalletHostActions,
+  ZerozkWalletHostRequest,
+  ZerozkWalletHostScope,
+} from "./zerozkWalletHost";

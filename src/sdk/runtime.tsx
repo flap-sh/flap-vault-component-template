@@ -1,6 +1,6 @@
 "use client";
 
-import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useAccount, useBalance, useChainId, useConnect, useDisconnect, usePublicClient, useSwitchChain, useWalletClient } from "wagmi";
 import { decodeFunctionResult, encodeFunctionData, formatUnits } from "viem";
 import { Alert } from "@/src/ui";
@@ -42,6 +42,8 @@ import { createResolvedContractRuntime } from "./resolvedContracts";
 import type { VaultAssemblyHostContext } from "./vaultAssembly";
 import { snapshotGenericContractWrite, withdrawNftAccount as runNftAccountWithdrawal } from "./nftAccountWithdrawal";
 import type { NftAccountWithdrawalPolicy, NftAccountWithdrawalRequest } from "./nftAccountTypes";
+import type { ZerozkWalletFailure, ZerozkWalletSdk, ZerozkWalletState } from "./zerozkWallet";
+import { projectZerozkOpenResult, projectZerozkSignResult, projectZerozkWalletState } from "./zerozkWalletHost";
 import { createLocalMediaUploader } from "./mediaUpload";
 import { pollTransactionReceipt } from "./transactionReceipt";
 
@@ -69,11 +71,18 @@ export interface RuntimeProviderProps {
   nftAccountWithdrawalPolicies?: readonly NftAccountWithdrawalPolicy[];
   /** Chain-specific permission selected by the host for verified artifact bytes. */
   vaultAssembly?: VaultAssemblyHostContext;
+  /** Experimental. Host-owned capability for a single independently approved component. */
+  zerozkWallet?: ZerozkWalletSdk;
   /** Warning mode is for local migration diagnostics only. */
   contractTargetPolicy?: "strict" | "warn";
 }
 
 const EMPTY_NFT_ACCOUNT_POLICIES: readonly NftAccountWithdrawalPolicy[] = Object.freeze([]);
+const ZEROZK_UNAVAILABLE_STATE: ZerozkWalletState = Object.freeze({ status: "unavailable" });
+const ZEROZK_UNAVAILABLE: ZerozkWalletFailure = Object.freeze({ status: "error", code: "unavailable" });
+const ZEROZK_CONTEXT_CHANGED: ZerozkWalletFailure = Object.freeze({ status: "error", code: "context-changed" });
+const ZEROZK_FAILED: ZerozkWalletFailure = Object.freeze({ status: "error", code: "failed" });
+const useClientLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
 const defaultNftMetadataReader = createLocalNftMetadataReader();
 const defaultMediaUploader = createLocalMediaUploader();
@@ -106,7 +115,7 @@ function getPreviewOracleEndpoint(extraConfig: Record<string, unknown> | undefin
   return typeof endpoint === "string" ? endpoint : undefined;
 }
 
-export function VaultRuntimeProvider({ children, manifest, i18n, runtimeContext: runtimeOverrides, hostRuntimeResult, locale = "en", oracleReader, nftMetadataReader, mediaUploader, nftAccountWithdrawalPolicies = EMPTY_NFT_ACCOUNT_POLICIES, contractTargetPolicy = "strict", vaultAssembly }: RuntimeProviderProps) {
+export function VaultRuntimeProvider({ children, manifest, i18n, runtimeContext: runtimeOverrides, hostRuntimeResult, locale = "en", oracleReader, nftMetadataReader, mediaUploader, nftAccountWithdrawalPolicies = EMPTY_NFT_ACCOUNT_POLICIES, contractTargetPolicy = "strict", vaultAssembly, zerozkWallet }: RuntimeProviderProps) {
   const [version, setVersion] = useState(0);
   const [messages, setMessages] = useState<ToastItem[]>([]);
   const toastTimersRef = useRef<Map<number, number>>(new Map());
@@ -552,6 +561,48 @@ export function VaultRuntimeProvider({ children, manifest, i18n, runtimeContext:
 
   // Components receive a separate data copy, never the host authorization input.
   const componentContext = useMemo(() => structuredClone(runtimeContext), [runtimeContext]);
+  const activeZerozk = useRef<ZerozkWalletSdk | undefined>(undefined);
+  const componentZerozk = useMemo<ZerozkWalletSdk | undefined>(() => {
+    if (!zerozkWallet) return undefined;
+    const isActive = () => activeZerozk.current === capability;
+    let snapshot = ZEROZK_UNAVAILABLE_STATE;
+    const capability: ZerozkWalletSdk = Object.freeze<ZerozkWalletSdk>({
+      getState() {
+        snapshot = isActive() ? projectZerozkWalletState(zerozkWallet.getState(), snapshot) : ZEROZK_UNAVAILABLE_STATE;
+        return snapshot;
+      },
+      subscribe: (listener) => isActive() ? zerozkWallet.subscribe(listener) : () => {},
+      async open() {
+        if (!isActive()) return ZEROZK_UNAVAILABLE;
+        try {
+          const result = await zerozkWallet.open();
+          return isActive() ? projectZerozkOpenResult(result) : ZEROZK_CONTEXT_CHANGED;
+        } catch {
+          return isActive() ? ZEROZK_FAILED : ZEROZK_CONTEXT_CHANGED;
+        }
+      },
+      async sign() {
+        if (!isActive()) return ZEROZK_UNAVAILABLE;
+        try {
+          const current = capability.getState();
+          const result = await zerozkWallet.sign();
+          const expectedAddress = "address" in current ? current.address : undefined;
+          return isActive() ? projectZerozkSignResult(result, expectedAddress) : ZEROZK_CONTEXT_CHANGED;
+        } catch {
+          return isActive() ? ZEROZK_FAILED : ZEROZK_CONTEXT_CHANGED;
+        }
+      },
+      close() { if (isActive()) zerozkWallet.close(); },
+    });
+    return capability;
+  }, [zerozkWallet]);
+  useClientLayoutEffect(() => {
+    activeZerozk.current = componentZerozk;
+    return () => {
+      if (activeZerozk.current === componentZerozk) activeZerozk.current = undefined;
+      zerozkWallet?.close();
+    };
+  }, [componentZerozk, zerozkWallet]);
 
   const chainRuntime = useFlapWalletRuntime({ connect: wallet.connect, mediaUploader: mediaUploader ?? defaultMediaUploader });
   const forChain = useCallback((chainId: number) => createFlapChainSdk({
@@ -569,6 +620,7 @@ export function VaultRuntimeProvider({ children, manifest, i18n, runtimeContext:
       i18n: i18nApi,
       notify,
       wallet,
+      ...(componentZerozk ? { zerozk: componentZerozk } : {}),
       getGasPrice,
       getBlockNumber,
       getContractEvents,
@@ -589,7 +641,7 @@ export function VaultRuntimeProvider({ children, manifest, i18n, runtimeContext:
       refetchNonce: version,
       openExplorerTx,
     }),
-    [forChain, getBlockNumber, getContractEvents, getGasPrice, i18nApi, notify, openExplorerTx, resolveContract, readContract, readNftMetadata, readOracle, readFsi, binanceTokenMarket, readIpfsText, refetch, componentContext, simulateContract, uploadImage, uploadText, version, waitForTx, wallet, withdrawNftAccount, writeContract],
+    [forChain, getBlockNumber, getContractEvents, getGasPrice, i18nApi, notify, openExplorerTx, resolveContract, readContract, readNftMetadata, readOracle, readFsi, binanceTokenMarket, readIpfsText, refetch, componentContext, componentZerozk, simulateContract, uploadImage, uploadText, version, waitForTx, wallet, withdrawNftAccount, writeContract],
   );
 
   return (

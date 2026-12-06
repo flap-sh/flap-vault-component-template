@@ -1,0 +1,67 @@
+:root {
+  color-scheme: dark;
+  background: #080a0a;
+  color: #f7f8f7;
+  font-family: system-ui, sans-serif;
+  line-height: 1.55;
+}
+
+* { box-sizing: border-box; }
+
+body { margin: 0; }
+
+.wallet-demo {
+  width: min(100% - 32px, 680px);
+  margin: 72px auto 48px;
+}
+
+.wallet-demo.isolated { margin-top: 48px; }
+
+h1, h2, p { margin: 0; }
+h1 { font-size: clamp(26px, 6vw, 39px); line-height: 1.2; letter-spacing: -.02em; }
+h2 { font-size: 16px; }
+
+.description, .notice { margin-top: 12px; color: #aeb6b4; }
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 24px 0;
+}
+
+button {
+  background: #151a19;
+  border: 1px solid #434e4a;
+  color: #f7f8f7;
+  min-height: 42px;
+  padding: 8px 14px;
+  border-radius: 4px;
+  font: inherit;
+  cursor: pointer;
+}
+
+button.primary { color: #0a0c04; background: #d5f83f; border-color: #d5f83f; }
+button:focus-visible { outline: 2px solid #d5f83f; outline-offset: 3px; }
+button:disabled { opacity: .45; cursor: default; }
+
+.wallet-card {
+  margin-top: 18px;
+  padding: 20px;
+  border: 1px solid #34403b;
+  background: #101413;
+  border-radius: 6px;
+}
+
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.account { margin: 10px 0 18px; color: #aeb6b4; overflow-wrap: anywhere; }
+.account:empty { display: none; }
+.address { display: block; color: #d5f83f; margin-top: 8px; overflow-wrap: anywhere; }
+pre { margin: 10px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.notice:empty { display: none; }
+
+@media (max-width: 480px) {
+  .wallet-demo, .wallet-demo.isolated { margin-top: 36px; }
+  .actions > button { flex: 1 1 100%; }
+  .wallet-card { padding: 16px; }
+}

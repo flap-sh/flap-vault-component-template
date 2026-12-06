@@ -32,6 +32,16 @@ export * from "./three";
 export * from "./videoSession";
 export { useFlapI18n, useFlapNotify, useFlapSdk, useVaultContext } from "./runtimeStore";
 export { ZERO_ADDRESS, isActionAvailableForPhase, isCustomVaultTaxToken, isValidAddress, readTaxVaultHostContext, resolveTokenMarketPhase } from "./taxInfo";
+export { ZEROZK_WALLET_VERSION } from "./zerozkWallet";
+export type {
+  ZerozkAddress,
+  ZerozkWalletErrorCode,
+  ZerozkWalletFailure,
+  ZerozkWalletOpenResult,
+  ZerozkWalletSdk,
+  ZerozkWalletSignResult,
+  ZerozkWalletState,
+} from "./zerozkWallet";
 export { getTxErrorKind, handleTxError } from "./txError";
 export { useFlapChain } from "./useFlapChain";
 export { useFlapWallet } from "./useFlapWallet";

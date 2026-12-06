@@ -181,6 +181,14 @@ async function main() {
   const sdkModule = await import(`${pathToFileURL(path.join(packageDir, "sdk.js")).href}?verify=${Date.now()}`);
   const hostModule = await import(`${pathToFileURL(path.join(packageDir, "host.js")).href}?verify=${Date.now()}`);
   if ("VaultRuntimeProvider" in sdkModule || typeof hostModule.VaultRuntimeProvider !== "function") throw new Error("Provider must be host-only.");
+  if (
+    runtimeContract.sdkFeatures?.zerozkWallet !== 1 ||
+    sdkModule.ZEROZK_WALLET_VERSION !== 1 ||
+    "createZerozkWalletHost" in sdkModule ||
+    typeof hostModule.createZerozkWalletHost !== "function"
+  ) {
+    throw new Error("The experimental 0zk wallet v1 controller must remain host-only.");
+  }
   if (runtimeContract.sdkFeatures?.resolvedWriteConstraints !== 1) throw new Error("The shared runtime must declare resolved write constraints v1.");
   if (runtimeContract.sdkFeatures?.presaleApproval !== 1 || sdkModule.PRESALE_APPROVAL_VERSION !== 1) throw new Error("The shared runtime must expose presale approval v1.");
 

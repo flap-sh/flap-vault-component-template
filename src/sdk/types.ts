@@ -1,6 +1,7 @@
 import type { BinanceTokenMarketSdk } from "./binanceTokenMarketData";
 import type { ManifestResolvedContract, ResolvedContractHandle } from "./resolvedContractTypes";
 import type { ManifestNftAccountWithdrawal, NftAccountWithdrawalRequest, NftAccountWithdrawalReceipt } from "./nftAccountTypes";
+import type { ZerozkWalletSdk } from "./zerozkWallet";
 import type { Abi, PublicClient } from "viem";
 
 export type Address = `0x${string}`;
@@ -462,6 +463,8 @@ export interface MediaUploadRequest extends MediaUploadOptions {
 export type MediaUploader = (request: MediaUploadRequest) => Promise<IpfsUploadResult>;
 
 export interface FlapVaultSdk extends BinanceTokenMarketSdk {
+  /** Experimental. Present only with an independent host approval. */
+  readonly zerozk?: ZerozkWalletSdk;
   forChain(chainId: number): import("./flapChainRuntime").FlapChainSdk;
   context: VaultRuntimeContext;
   i18n: FlapI18n;

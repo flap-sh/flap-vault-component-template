@@ -15,6 +15,7 @@ const packaged=process.argv.includes('--package')||packageDirIndex>=0;
 const packageDir=path.resolve(ROOT,packageDirIndex>=0?process.argv[packageDirIndex+1]:'dist/vault-runtime');
 const providerEntrypoint=packaged?path.join(packageDir,'host-client.js'):'./src/sdk/runtime';
 const walletRuntimeEntrypoint=packaged?providerEntrypoint:'./src/sdk/useFlapWalletRuntime';
+const zerozkHostEntrypoint=packaged?path.join(packageDir,'host.js'):'./src/sdk/zerozkWalletHost';
 const sdkEntrypoint=packaged?path.join(packageDir,'sdk.js'):'./src/sdk/runtimeStore';
 const miniAppEntrypoint=packaged?sdkEntrypoint:'./src/sdk/miniAppRuntime';
 const imageEntrypoint=packaged?path.join(packageDir,'ui.js'):'./src/ui/IpfsImage';
@@ -34,6 +35,7 @@ try {
 import {createRoot} from "react-dom/client";
 import {VaultRuntimeProvider} from ${JSON.stringify(providerEntrypoint)};
 import {useFlapWalletRuntime} from ${JSON.stringify(walletRuntimeEntrypoint)};
+import {createZerozkWalletHost} from ${JSON.stringify(zerozkHostEntrypoint)};
 import {useFlapSdk} from ${JSON.stringify(sdkEntrypoint)};
 import {MiniAppRuntimeProvider,useMiniAppSdk} from ${JSON.stringify(miniAppEntrypoint)};
 import {IpfsImage} from ${JSON.stringify(imageEntrypoint)};
@@ -54,8 +56,47 @@ globalThis.hostContext=context;
 const i18n={en:{}};
 function Probe(){globalThis.sdk=useFlapSdk();globalThis.walletRuntime=useFlapWalletRuntime({connect:()=>{}});React.useEffect(()=>{globalThis.providerRenders=(globalThis.providerRenders||0)+1;});return globalThis.ipfsProps?React.createElement('div',{id:'ipfs-content'},React.createElement(IpfsText,{cid:ipfsProps.textCid,...ipfsProps.textOverrides}),React.createElement(IpfsImage,{cid:ipfsProps.imageCid,alt:'post',...ipfsProps.imageOverrides})):null;}
 const root=createRoot(document.getElementById('root'));
-globalThis.renderProvider=(nextContext=context)=>{context=nextContext;globalThis.hostContext=context;root.render(React.createElement(VaultRuntimeProvider,{manifest,i18n,runtimeContext:context},React.createElement(Probe)));};
-globalThis.rerenderProvider=async(nextContext=context)=>{const before=globalThis.providerRenders;renderProvider(nextContext);while(globalThis.providerRenders===before)await new Promise(requestAnimationFrame);};
+globalThis.renderProvider=(nextContext=context,zerozkWallet)=>{context=nextContext;globalThis.hostContext=context;root.render(React.createElement(VaultRuntimeProvider,{manifest,i18n,runtimeContext:context,zerozkWallet},React.createElement(Probe)));};
+globalThis.rerenderProvider=async(nextContext=context,zerozkWallet)=>{const before=globalThis.providerRenders;renderProvider(nextContext,zerozkWallet);while(globalThis.providerRenders===before)await new Promise(requestAnimationFrame);};
+globalThis.testZerozkProvider=async()=>{
+ const disabledInitially=!Object.hasOwn(sdk,'zerozk');
+ const address='0zk1'+'q'.repeat(123);
+ let signCalls=0, pendingSignal, finishSigning;
+ const host=createZerozkWalletHost({
+  open:async()=>({status:'ready',address,extra:'host-only callback data'}),
+  sign:({signal})=>{
+   if(++signCalls===1)return Promise.resolve({status:'signed',address});
+   pendingSignal=signal;
+   return new Promise(resolve=>{finishSigning=resolve;});
+  },
+ });
+ host.updateScope({account:state.user,chainId:state.chain,contextId:'reviewed-fixture'});
+ const hostCapability={
+  ...host.sdk,
+  getState:()=>({...host.sdk.getState(),extra:'host-only state'}),
+  open:async()=>({...await host.sdk.open(),extra:'host-only response'}),
+  sign:async()=>({...await host.sdk.sign(),extra:'host-only response'}),
+ };
+ await rerenderProvider(context,hostCapability);
+ const wallet=sdk.zerozk;
+ const opened=await wallet.open();
+ const publicState=wallet.getState();
+ const stableState=wallet.getState()===publicState;
+ const signed=await wallet.sign();
+ const pending=wallet.sign();
+ await rerenderProvider(context);
+ const cancelled=await pending;
+ finishSigning({status:'signed',address});
+ await Promise.resolve();
+ return {
+  disabledInitially, address, opened, publicState, stableState, signed, cancelled,
+  disabledAfterRevocation:!Object.hasOwn(sdk,'zerozk'),
+  aborted:pendingSignal.aborted,
+  staleState:wallet.getState(),
+  staleOpen:await wallet.open(),
+  staleSign:await wallet.sign(),
+ };
+};
 globalThis.readOwner=(read=sdk.readContract,address=context.host.taxInfo.quoteToken,extra={})=>read({address,abi:parseAbi(['function owner() view returns(address)']),functionName:'owner',...extra});
 globalThis.encodeOwner=(owner)=>encodeFunctionResult({abi:parseAbi(['function owner() view returns(address)']),functionName:'owner',result:owner});
 globalThis.testWrite=async()=>{const handle=await sdk.resolveContract('position',[1n]);const prepared=await sdk.simulateContract({contract:handle,abi:parseAbi(['function claim(uint256 amount)']),functionName:'claim',args:[1n]});return sdk.writeContract(prepared.request);};
@@ -324,6 +365,18 @@ export const getWalletClient=async()=>globalThis.env.walletClient;export const s
  browser=await chromium.launch({headless:true});const page=await browser.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
  await page.goto(`http://127.0.0.1:${server.address().port}`);await page.waitForFunction(()=>globalThis.sdk);
  const identity=await page.evaluate(async()=>{const first=sdk;sdk.notify.info('test');await new Promise(r=>setTimeout(r,30));return sdk===first;});assert(identity,'Provider notification must not rebuild SDK when default policies are absent');
+ const zerozk=await page.evaluate(()=>testZerozkProvider());
+ assert.equal(zerozk.disabledInitially,true);
+ assert.deepEqual(zerozk.opened,{status:'ready',address:zerozk.address});
+ assert.deepEqual(zerozk.publicState,zerozk.opened);
+ assert.equal(zerozk.stableState,true);
+ assert.deepEqual(zerozk.signed,{status:'signed',address:zerozk.address});
+ assert.deepEqual(zerozk.cancelled,{status:'error',code:'context-changed'});
+ assert.equal(zerozk.disabledAfterRevocation,true);
+ assert.equal(zerozk.aborted,true);
+ assert.deepEqual(zerozk.staleState,{status:'unavailable'});
+ assert.deepEqual(zerozk.staleOpen,{status:'error',code:'unavailable'});
+ assert.deepEqual(zerozk.staleSign,{status:'error',code:'unavailable'});
  const receipts=await page.evaluate(async()=>{
   const hash='0x'+'ab'.repeat(32);
   const vaultSuccess=await sdk.waitForTx(hash);
