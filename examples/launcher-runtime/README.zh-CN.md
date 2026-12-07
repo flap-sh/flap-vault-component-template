@@ -37,10 +37,13 @@ Vault UI 位于代币的税费信息页，展示 Vault 的业务数据和操作�
 | 想显示什么 | `fieldType` 怎么填 | `decimals` | 合约收到什么 |
 | --- | --- | --- | --- |
 | Logo 上传 | `image` | `0` | 页面负责上传和预览，合约收到代币资料的 IPFS CID，类型是 `string`。 |
+| 整组代币资料 | `metadata` | `0` | Logo 必填，简介、官网、X 和 Telegram 选填。合约收到一个资料 JSON 的 IPFS CID，类型是 `string`。 |
 | 下拉框 | `select:uint16:1,5,10` | `0` | 选 `5` 就收到 `uint16` 的 `5`。选项用逗号隔开，不能重复，数值要在类型范围内。 |
 | BNB 金额 | `amount:BNB` | `18` | 填 `5` 就收到 `uint256` 的 `5000000000000000000` wei。 |
 | 日期时间 | `time` | `0` | 页面按 UTC 显示，合约用 `uint256` 收 Unix 秒。 |
 | 文本、钱包地址、开关 | `string`、`address`、`bool` | `0` | 对应的 Solidity 类型。 |
+
+要显示整组代币资料，把示例里 `meta` 的 `fieldType` 填成 `metadata`。名称和简称还是分别填 `name` 和 `symbol`。
 
 Flap 按 `fields` 的顺序编码。照上面的例子，`_newLauncher()` 解的是一个结构体，成员类型依次是 `string, string, string, uint16, uint256, uint256, uint256, address, bool`。创建时实际要付的 BNB 走交易的 `msg.value`。工厂可以加 `quoteCreationFee()` 返回需要付的 wei 金额，页面会自动填好。
 

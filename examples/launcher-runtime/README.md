@@ -31,10 +31,13 @@ Start with the [complete BNB raise example](launcher-create-schema.example.json)
 | Field | `fieldType` | `decimals` | What the factory receives |
 | --- | --- | --- | --- |
 | Logo upload | `image` | `0` | The form uploads and previews the image. The factory receives the token metadata's IPFS CID as a `string`. |
+| Token details | `metadata` | `0` | One metadata IPFS CID as a `string`. The form collects a required logo and optional description, website, X, and Telegram. |
 | Dropdown | `select:uint16:1,5,10` | `0` | The selected value as a `uint16`. Use comma-separated, unique values that fit the declared type. |
 | BNB amount | `amount:BNB` | `18` | Wei as a `uint256`. Entering `5` encodes `5000000000000000000`. |
 | Date and time | `time` | `0` | Unix seconds as a `uint256`. The picker displays UTC. |
 | Text, wallet address, or toggle | `string`, `address`, or `bool` | `0` | The corresponding Solidity type. |
+
+Set the example's `meta` field to `fieldType: "metadata"` to show the full token details form. The token name and symbol use the separate `name` and `symbol` fields.
 
 Flap encodes the values in `fields` order. For this example, `_newLauncher()` must decode one struct with these types in order, `string, string, string, uint16, uint256, uint256, uint256, address, bool`. If creation requires a BNB payment, it goes in the transaction's `msg.value`. You can expose `quoteCreationFee()` to return the payment in wei so Flap can fill it in.
 
