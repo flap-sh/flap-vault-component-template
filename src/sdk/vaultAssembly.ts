@@ -1,4 +1,4 @@
-import { keccak256, maxUint256, parseAbi, toFunctionSelector } from "viem";
+import { keccak256, maxUint64, maxUint256, parseAbi, toFunctionSelector } from "viem";
 import type { AbiFunction, PublicClient } from "viem";
 import type { Address, ContractWriteRequest, VaultRuntimeContext } from "./types";
 import { isVaultAssemblyChain } from "./resolvedContractPolicy.mjs";
@@ -69,23 +69,35 @@ const createFarmSelector = toFunctionSelector("createFarm(string,uint256,string)
 const upgradeFarmSelector = toFunctionSelector("upgradeFarm(uint256)");
 const farmMembershipSelectors = new Set([
   "joinFarm(uint256,uint256)",
+  "joinFarm(uint256,bytes8)",
   "exitFarm(uint256)",
 ].map(toFunctionSelector));
+const claimManySelector = toFunctionSelector("claimMany(uint256[])");
 const claimRewardsSelector = toFunctionSelector("claimRewards(address,uint256[],uint256[],uint256[])");
+const claimBurnPowerSelector = toFunctionSelector("claimBurnPowerReward(uint256)");
 const claimSelectors = new Set([
   "claimFarmProduction(uint256)",
-  "claimMany(uint256[])",
   "claimMiner(uint256)",
-  "claimRewards(address,uint256[],uint256[],uint256[])",
   "claimStakePrincipal(uint256)",
   "claimStakeReward(uint256)",
-].map(toFunctionSelector));
+].map(toFunctionSelector).concat(claimManySelector, claimRewardsSelector, claimBurnPowerSelector));
+const checkpointFarmStatsSelector = toFunctionSelector("checkpointFarmStats(uint256,uint256)");
+const checkpointStepLimits = new Map<string, { arg: number; max: bigint }>([
+  [toFunctionSelector("checkpoint(uint256)"), { arg: 0, max: 200n }],
+  [checkpointFarmStatsSelector, { arg: 1, max: 100n }],
+]);
+const clearExpiredTapeoutSelector = toFunctionSelector("clearExpiredTapeout(address,bytes32)");
+const proofSpendAmountArgs = new Map<string, number>([
+  [toFunctionSelector("openFarmStakeWithProof(uint256,bytes8,uint256,uint256,bytes)"), 2],
+  [toFunctionSelector("burnForFarmPower(bytes8,uint256,uint256,bytes)"), 1],
+]);
 const tokenSpendSelectors = new Set([
   openFarmStakeSelector, openFarmStakeAmountSelector, buyFuelSelector,
-  createFarmSelector, upgradeFarmSelector,
+  createFarmSelector, upgradeFarmSelector, ...proofSpendAmountArgs.keys(),
 ]);
 const zeroValueOnly = { valueWei: 0n };
 const netlistBytes = new Map([[2, 35]]);
+const maxClaimItems = 20;
 
 function requireAssembly(ok: unknown, code: string): asserts ok {
   if (!ok) throw new Error(`vault-assembly/${code}`);
@@ -97,6 +109,38 @@ function same(a: string | undefined, b: string | undefined) {
 
 function isAddress(value: unknown): value is Address {
   return typeof value === "string" && /^0x[a-f0-9]{40}$/i.test(value) && !/^0x0+$/i.test(value);
+}
+
+function isFarmId(value: unknown) {
+  return typeof value === "bigint" && value >= 0n && value <= maxUint64;
+}
+
+function isBoundedClaimBatch(value: unknown): value is unknown[] {
+  return Array.isArray(value) && value.length <= maxClaimItems;
+}
+
+function validateV13Arguments(selector: string, method: AbiFunction, args: readonly unknown[]) {
+  const steps = checkpointStepLimits.get(selector);
+  if (steps) {
+    const count = args[steps.arg];
+    requireAssembly(typeof count === "bigint" && count > 0n && count <= steps.max, "invalid-checkpoint-steps");
+  }
+  if (selector === checkpointFarmStatsSelector || selector === claimBurnPowerSelector) {
+    requireAssembly(isFarmId(args[0]), "invalid-farm-id");
+  }
+
+  // The selectors are shared with legacy artifacts. The resolved policy supplies
+  // the exact reviewed return ABI for the active binding.
+  const result = method.outputs[0];
+  const isV13Batch = result && "components" in result && result.components.at(-1)?.name === "totalMinerBurn";
+  if (isV13Batch && selector === claimManySelector) {
+    requireAssembly(isBoundedClaimBatch(args[0]), "claim-batch-limit");
+  }
+  if (isV13Batch && selector === claimRewardsSelector) {
+    const [, miners, stakes, farms] = args;
+    requireAssembly(isBoundedClaimBatch(miners) && isBoundedClaimBatch(stakes) && isBoundedClaimBatch(farms), "claim-batch-limit");
+    requireAssembly(farms.every(isFarmId), "invalid-farm-id");
+  }
 }
 
 async function matchesCode(client: PublicClient, address: Address, expectedHash: Address, blockNumber: bigint) {
@@ -150,6 +194,8 @@ export function createVaultAssemblyPolicy(client: PublicClient, context: VaultRu
     [verifySelector, zeroValueOnly],
     [revealSelector, { valueWei: revealValueWei, fixedBytes: netlistBytes, caseInsensitiveHexPrefix: true }],
     [approveSelector, zeroValueOnly],
+    [clearExpiredTapeoutSelector, zeroValueOnly],
+    ...Array.from(checkpointStepLimits.keys(), (selector) => [selector, zeroValueOnly] as const),
     ...[...tokenSpendSelectors, ...claimSelectors, ...farmMembershipSelectors]
       .map((selector) => [selector, zeroValueOnly] as const),
   ]);
@@ -186,8 +232,10 @@ export function createVaultAssemblyPolicy(client: PublicClient, context: VaultRu
     requireAssembly(valueMatches, "value-mismatch");
     requireAssembly(fixedBytesMatch, "netlist-length");
     const { runtimeAddress, sender, blockNumber } = live;
+    const args = request.args ?? [];
+    validateV13Arguments(selector, method, args);
     if (selector === claimRewardsSelector) {
-      requireAssembly(same(request.args?.[0] as string | undefined, sender), "claim-account-mismatch");
+      requireAssembly(same(args[0] as string | undefined, sender), "claim-account-mismatch");
     }
     const tokenApproval = selector === approveSelector;
     const usesTokenSpending = tokenApproval || tokenSpendSelectors.has(selector);
@@ -202,7 +250,7 @@ export function createVaultAssemblyPolicy(client: PublicClient, context: VaultRu
       requireAssembly(spending && typeof spending.maxApprovalWei === "bigint" &&
         spending.maxApprovalWei > 0n && spending.maxApprovalWei < maxUint256, "token-spending-not-approved");
       await verifyCode(client, tokenAddress, spending.tokenCode, blockNumber);
-      const withinCap = (amount: unknown) => typeof amount === "bigint" &&
+      const withinCap = (amount: unknown): amount is bigint => typeof amount === "bigint" &&
         amount >= 0n && amount <= spending.maxApprovalWei;
       if (tokenApproval) {
         requireAssembly(same(request.args?.[0] as string | undefined, runtimeAddress), "approval-spender-mismatch");
@@ -213,6 +261,14 @@ export function createVaultAssemblyPolicy(client: PublicClient, context: VaultRu
           args: [sender, runtimeAddress], blockNumber,
         });
         requireAssembly(withinCap(allowance), "allowance-cap-exceeded");
+        const proofSpendAmountArg = proofSpendAmountArgs.get(selector);
+        if (proofSpendAmountArg !== undefined) {
+          const amount = args[proofSpendAmountArg];
+          const minPower = args[proofSpendAmountArg + 1];
+          requireAssembly(withinCap(amount) && amount > 0n, "spend-cap-exceeded");
+          requireAssembly(amount <= allowance, "insufficient-allowance");
+          requireAssembly(typeof minPower === "bigint" && minPower > 0n, "invalid-min-power");
+        }
         if (selector === openFarmStakeAmountSelector) {
           requireAssembly(withinCap(request.args?.[2]), "spend-cap-exceeded");
         }

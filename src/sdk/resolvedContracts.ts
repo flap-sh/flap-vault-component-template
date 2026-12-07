@@ -108,14 +108,17 @@ export function createResolvedContractRuntime(environment: Environment) {
     requireRule(validAddress(request.address) && request.abi, "invalid-request");
     return { record, request };
   }
-  function allowedFunction(request: ContractWriteRequest, functions: AbiFunction[]) {
+  function allowedFunction(request: ContractWriteRequest, functions: AbiFunction[], keepErrors = false) {
     const { entry: selected, abiMatches } = checkReviewedContractCall(
       { abi: request.abi!, functionName: request.functionName, args: request.args }, functions,
     );
     requireRule(selected, "selector-not-allowed");
     requireRule(abiMatches, "abi-mismatch");
+    // Custom errors support revert decoding without adding any callable functions.
+    const errors = keepErrors ? request.abi!.filter((entry) => entry.type === "error") : [];
     // A simulation request is returned to the component. Keep authorization ABI objects private.
-    request.abi = [structuredClone(selected)]; request.functionName = selected.name;
+    request.abi = [structuredClone(selected), ...errors];
+    request.functionName = selected.name;
     return selected;
   }
   async function validate(input: ReturnType<typeof snapshot>, write: boolean, expectedSender?: Address) {
@@ -143,8 +146,9 @@ export function createResolvedContractRuntime(environment: Environment) {
       requireRule(f && ["view", "pure"].includes(f.stateMutability), "read-not-view");
       return { request, blockNumber };
     }
-    const f = allowedFunction(request, record.parsed.writes);
-    if (d.id === VAULT_ASSEMBLY_ID) {
+    const isVaultAssembly = d.id === VAULT_ASSEMBLY_ID;
+    const f = allowedFunction(request, record.parsed.writes, isVaultAssembly);
+    if (isVaultAssembly) {
       const assemblyWrite = await getVaultAssembly().validateWrite(f, request, {
         runtimeAddress: record.address, sender: sender!, blockNumber,
       });

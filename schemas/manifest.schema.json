@@ -362,7 +362,7 @@
                   "then": {
                     "properties": {
                       "allow": {
-                        "maxItems": 17
+                        "maxItems": 24
                       }
                     }
                   },

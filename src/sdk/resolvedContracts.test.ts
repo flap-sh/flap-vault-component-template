@@ -8,8 +8,18 @@ import { VAULT_ASSEMBLY_ID } from "./resolvedContractPolicy.mjs";
 import type { VaultAssemblyHostContext } from "./vaultAssembly";
 // @ts-expect-error Node runner needs the source extension.
 import { createResolvedContractRuntime, isEip6551Proxy } from "./resolvedContracts.ts";
+// @ts-expect-error Node runner needs the source extension.
+import { encodeVaultAssemblyFarmCode } from "./contract.ts";
 
 const a = (i: number) => `0x${i.toString(16).padStart(40,"0")}` as Address;
+test("Vault assembly farm codes use identical bytes for bytes8 and numeric arguments", () => {
+  const { code, id } = encodeVaultAssemblyFarmCode("AB123456");
+  assert.equal(code, "0x4142313233343536");
+  assert.equal(id, 0x4142313233343536n);
+  assert.throws(() => encodeVaultAssemblyFarmCode("AB12345"), /invalid-farm-code/);
+  assert.throws(() => encodeVaultAssemblyFarmCode("AB1234567"), /invalid-farm-code/);
+  assert.throws(() => encodeVaultAssemblyFarmCode("矿1234567"), /invalid-farm-code/);
+});
 test("assembly previews work read-only and writes require approval for the current BNB chain", async () => {
   const manifest = (chainId: number): VaultManifest => ({
     artifactId: "test-vault",

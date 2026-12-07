@@ -38,7 +38,7 @@ import {useFlapSdk} from ${JSON.stringify(sdkEntrypoint)};
 import {MiniAppRuntimeProvider,useMiniAppSdk} from ${JSON.stringify(miniAppEntrypoint)};
 import {IpfsImage} from ${JSON.stringify(imageEntrypoint)};
 import {IpfsText} from ${JSON.stringify(textEntrypoint)};
-import {encodeFunctionResult,keccak256,parseAbi} from "viem";
+import {ContractFunctionRevertedError,decodeFunctionResult,encodeErrorResult,encodeFunctionResult,keccak256,parseAbi} from "viem";
 const a=(i)=>'0x'+i.toString(16).padStart(40,'0');
 const state={user:a(9),chain:56,sends:0,changeOnSimulation:false,simulations:0,target:a(5),receiptStatus:'success',receiptCalls:[],legacyWaits:0};
 const receiptClient=(chainId)=>({getTransactionReceipt:async({hash})=>{state.receiptCalls.push({chainId,hash});return{transactionHash:hash,status:state.receiptStatus,blockNumber:100n,logs:[{data:'0x01',topics:[]}]};},waitForTransactionReceipt:async()=>{state.legacyWaits++;throw new Error('The legacy receipt waiter must not be called.');}});
@@ -59,7 +59,7 @@ globalThis.rerenderProvider=async(nextContext=context)=>{const before=globalThis
 globalThis.readOwner=(read=sdk.readContract,address=context.host.taxInfo.quoteToken,extra={})=>read({address,abi:parseAbi(['function owner() view returns(address)']),functionName:'owner',...extra});
 globalThis.encodeOwner=(owner)=>encodeFunctionResult({abi:parseAbi(['function owner() view returns(address)']),functionName:'owner',result:owner});
 globalThis.testWrite=async()=>{const handle=await sdk.resolveContract('position',[1n]);const prepared=await sdk.simulateContract({contract:handle,abi:parseAbi(['function claim(uint256 amount)']),functionName:'claim',args:[1n]});return sdk.writeContract(prepared.request);};
-globalThis.testVaultAssembly=async(chainId,fullProfile=true)=>{
+globalThis.testVaultAssembly=async(chainId,fullProfile=true,v13=false)=>{
  const hex=(byte,length)=>'0x'+byte.repeat(length);
  const projectB=hex('bb',32);
  const taxFactory=a(31),businessFactory=a(32),vaultA=a(33),vaultB=a(34),tokenA=a(35),tokenB=a(36),runtimeA=a(37),runtimeB=a(38),implementation=a(39);
@@ -76,7 +76,7 @@ globalThis.testVaultAssembly=async(chainId,fullProfile=true)=>{
  const writes=['function commitTapeout(bytes32 commitment)','function revealTapeout(address receiver,uint256[5] sortedIds,bytes netlist,bytes32 userNonce,bytes32 salt) payable returns (uint256 minerId)'];
  const verifyMethod='function verifyMiner(uint256 id) returns (bool)';
  const approvalMethod='function approve(address spender,uint256 amount) returns (bool)';
- const followUpMethods=[
+ const legacyFollowUpMethods=[
   ['createFarm','function createFarm(string name,uint256 expectedBurnCost,string logoCID) returns (uint256)',['Test Farm',20n,'']],
   ['upgradeFarm','function upgradeFarm(uint256 id)',[2n]],
   ['joinFarm','function joinFarm(uint256 id,uint256 farmId)',[1n,2n]],
@@ -91,36 +91,64 @@ globalThis.testVaultAssembly=async(chainId,fullProfile=true)=>{
   ['claimRewards','function claimRewards(address account,uint256[] miners,uint256[] stakes,uint256[] farms) returns ((address token,address account,(uint256[] ids,uint256[] amounts,uint256 total) miners,(uint256[] ids,uint256[] amounts,uint256 total) stakes,(uint256[] ids,uint256[] amounts,uint256 total) farms,uint256 total,uint256 positiveCount,uint256 asOfBlock,uint64 asOf,bool complete,uint64 nextExpiry))',[a(9),[1n],[1n],[1n]]],
   ['exitFarm','function exitFarm(uint256 id)',[1n]],
  ];
+ const farmCode=hex('42',8);
+ const claimIds=Array.from({length:20},(_,index)=>BigInt(index+1));
+ const claimOutputExtension=',uint256[] minerBurnAmounts,uint256[] minerPayoutWads,uint256 totalMinerBurn))';
+ const v13FollowUpMethods=[
+  ...legacyFollowUpMethods.map(([name,method,args])=>{
+   if(name==='joinFarm')return [name,'function joinFarm(uint256 id,bytes8 code)',[1n,farmCode]];
+   if(name==='claimMany'||name==='claimRewards'){
+    const inputs=name==='claimRewards'?[a(9),claimIds,[21n],[22n]]:args;
+    const abi=name==='claimMany'?method.replace('uint256[] ids,','uint256[] minerIds,'):method;
+    return [name,abi.slice(0,-2)+claimOutputExtension,inputs];
+   }
+   return [name,method,args];
+  }),
+  ['claimBurnPowerReward','function claimBurnPowerReward(uint256 farmId) returns (uint256)',[2n]],
+  ['checkpoint','function checkpoint(uint256 maxSteps) returns (bool complete,uint64 asOf)',[200n]],
+  ['checkpointFarmStats','function checkpointFarmStats(uint256 id,uint256 maxSteps) returns (bool complete,uint64 asOf)',[2n,100n]],
+  ['clearExpiredTapeout','function clearExpiredTapeout(address designer,bytes32 commitment)',[a(8),hex('12',32)]],
+  ['openFarmStakeWithProof','function openFarmStakeWithProof(uint256 tier,bytes8 code,uint256 amount,uint256 minPower,bytes proof) returns (uint256)',[1n,farmCode,40n,2n,'0x']],
+  ['burnForFarmPower','function burnForFarmPower(bytes8 code,uint256 amount,uint256 minPower,bytes proof) returns (uint256)',[farmCode,35n,2n,'0x123456']],
+ ];
+ const followUpMethods=v13?v13FollowUpMethods:legacyFollowUpMethods;
  if(fullProfile)writes.push(verifyMethod,approvalMethod,...followUpMethods.map(([,method])=>method));
  const vaultAssemblyManifest={...manifest,match:{bindings:[{chainId,factoryAddress:taxFactory,
   externalContracts:[{address:runtimeA,label:'reviewed read'}],resolvedContracts:[{id:'vault-assembly-v1',label:'vault',resolver,allow:writes}]}]}};
  const sends=[];
  const resolverReads=[];
  const claimReceipts={};
+ const checkpointReverts={};
  const failures={};
  const denied=async(key,action)=>{try{await action();failures[key]='allowed';}catch(error){failures[key]=error.message;}};
  const transactionReceipts=new Map();
  const receiptRequests=[];
  const balanceAbi=parseAbi(['function balanceOf(address account) view returns (uint256)']);
- const claimMethods=new Set(['claimMiner','claimMany','claimStakePrincipal','claimStakeReward','claimFarmProduction','claimRewards']);
+ const claimMethods=new Set(['claimMiner','claimMany','claimStakePrincipal','claimStakeReward','claimFarmProduction','claimRewards','claimBurnPowerReward']);
  let upgradeAfterSimulation=false,swapped=false,upgraded=false,changedCode=false;
  let allowance=0n,approvalResult=true,changeTokenAfterSimulation=false,changedToken=false,runtimeToken=tokenA;
- let tokenBalance=0n,nextReceiptStatus='success',changeWalletAfterSimulation=false,changeChainAfterSimulation=false;
+ const checkpointErrorAbi=parseAbi(['error CheckpointRequired(uint256 fixtureStep)']);
+ const checkpointErrorData=encodeErrorResult({abi:checkpointErrorAbi,errorName:'CheckpointRequired',args:[42n]});
+ let tokenBalance=0n,nextReceiptStatus='success',changeWalletAfterSimulation=false,changeChainAfterSimulation=false,requireCheckpoint=false;
  const claimGroup=(ids)=>({ids,amounts:ids.map(()=>3n),total:BigInt(ids.length)*3n});
+ const burnDetails=(ids)=>v13?{
+  minerBurnAmounts:ids.map(()=>2n),minerPayoutWads:ids.map(()=>5n),totalMinerBurn:BigInt(ids.length)*2n,
+ }:{};
  const simulationResult=(functionName,args)=>{
   if(functionName==='approve')return approvalResult;
   if(functionName==='verifyMiner')return true;
   if(functionName==='claimMany'){
    const group=claimGroup(args[0]);
    return {token:tokenA,account:state.user,minerIds:group.ids,amounts:group.amounts,total:group.total,
-    positiveCount:BigInt(group.ids.length),asOf:100n,complete:true,nextExpiry:0n,asOfBlock:100n};
+    positiveCount:BigInt(group.ids.length),asOf:100n,complete:true,nextExpiry:0n,asOfBlock:100n,...burnDetails(group.ids)};
   }
   if(functionName==='claimRewards'){
    const [miners,stakes,farms]=args.slice(1).map(claimGroup);
    return {token:tokenA,account:args[0],miners,stakes,farms,total:miners.total+stakes.total+farms.total,
     positiveCount:BigInt(miners.ids.length+stakes.ids.length+farms.ids.length),asOfBlock:100n,
-    asOf:100n,complete:true,nextExpiry:0n};
+    asOf:100n,complete:true,nextExpiry:0n,...burnDetails(miners.ids)};
   }
+  if(functionName==='checkpoint'||functionName==='checkpointFarmStats')return [false,100n];
   return claimMethods.has(functionName)?3n:1n;
  };
  state.chain=chainId;
@@ -157,12 +185,20 @@ globalThis.testVaultAssembly=async(chainId,fullProfile=true)=>{
   if(functionName==='allowance'&&address===tokenA&&args[0]===state.user&&args[1]===runtimeA)return allowance;
   if(functionName==='balanceOf'&&address===tokenA&&args[0]===state.user)return tokenBalance;
   throw new Error('unexpected fixture query: '+functionName);
- },simulateContract:async({functionName,args})=>{
+ },simulateContract:async({abi,functionName,args})=>{
   if(upgradeAfterSimulation)upgraded=true;
   if(changeTokenAfterSimulation)changedToken=true;
   if(changeWalletAfterSimulation)state.user=a(8);
   if(changeChainAfterSimulation)state.chain=chainId===56?97:56;
-  return {result:simulationResult(functionName,args)};
+  if(requireCheckpoint&&functionName==='claimMany'){
+   throw new ContractFunctionRevertedError({abi,data:checkpointErrorData,functionName});
+  }
+  const result=simulationResult(functionName,args);
+  if(v13&&['claimMany','claimRewards','checkpoint','checkpointFarmStats'].includes(functionName)){
+   const data=encodeFunctionResult({abi,functionName,result});
+   return {result:decodeFunctionResult({abi,functionName,data})};
+  }
+  return {result};
  }};
  env.walletClient={...walletClient,writeContract:async(request)=>{
   sends.push({target:request.address,functionName:request.functionName,value:String(request.value??0n)});
@@ -254,9 +290,43 @@ globalThis.testVaultAssembly=async(chainId,fullProfile=true)=>{
   await denied('stakeAmountOverCap',()=>sdk.writeContract({...requestFor('openFarmStakeAmount'),args:[1n,2n,101n]}));
   await denied('fuelCostOverCap',()=>sdk.writeContract({...requestFor('buyFuel'),args:[1n,2n,3n,101n]}));
   await denied('claimForOther',()=>sdk.writeContract({...requestFor('claimRewards'),args:[a(8),[1n],[],[]]}));
+  if(v13){
+   const [,,joinArgs]=v13FollowUpMethods.find(([name])=>name==='joinFarm');
+   const [,legacyJoinAbi]=legacyFollowUpMethods.find(([name])=>name==='joinFarm');
+   const oversized=[...claimIds,21n];
+   const invalidWrites=[
+    ['legacyJoin',{...requestFor('joinFarm'),abi:parseAbi([legacyJoinAbi]),args:[1n,2n]}],
+    ['joinCodeTooShort',{...requestFor('joinFarm'),args:[joinArgs[0],hex('42',7)]}],
+    ['checkpointZero',{...requestFor('checkpoint'),args:[0n]}],
+    ['checkpointOverCap',{...requestFor('checkpoint'),args:[201n]}],
+    ['farmCheckpointOverCap',{...requestFor('checkpointFarmStats'),args:[2n,101n]}],
+    ['clearWithValue',{...requestFor('clearExpiredTapeout'),value:1n}],
+    ['stakeOverCap',{...requestFor('openFarmStakeWithProof'),args:[1n,farmCode,101n,2n,'0x']}],
+    ['burnOverCap',{...requestFor('burnForFarmPower'),args:[farmCode,101n,2n,'0x']}],
+    ['stakeInsufficientAllowance',{...requestFor('openFarmStakeWithProof'),args:[1n,farmCode,51n,2n,'0x']}],
+    ['burnWithoutMinPower',{...requestFor('burnForFarmPower'),args:[farmCode,1n,0n,'0x']}],
+    ['minerBatchTooLarge',{...requestFor('claimMany'),args:[oversized]}],
+    ['stakeBatchTooLarge',{...requestFor('claimRewards'),args:[a(9),[],oversized,[]]}],
+    ['farmBatchTooLarge',{...requestFor('claimRewards'),args:[a(9),[],[],oversized]}],
+   ];
+   for(const [name,request] of invalidWrites)await denied(name,()=>sdk.writeContract(request));
+
+   requireCheckpoint=true;
+   const claim=requestFor('claimMany');
+   const guardedClaim={...claim,abi:[...claim.abi,...checkpointErrorAbi]};
+   for(const method of ['simulateContract','writeContract']){
+    try{
+     await sdk[method](guardedClaim);
+     checkpointReverts[method]='allowed';
+    }catch(error){
+     checkpointReverts[method]={errorName:error.data?.errorName,args:error.data?.args};
+    }
+   }
+   requireCheckpoint=false;
+  }
   for(const [functionName,method,args] of followUpMethods){
    const receipt=await submit({contract,abi:parseAbi([method]),functionName,args});
-   if(claimMethods.has(functionName))claimReceipts[functionName]=receipt;
+   if(v13||claimMethods.has(functionName))claimReceipts[functionName]=receipt;
   }
   nextReceiptStatus='reverted';
   claimReceipts.reverted=await submit(requestFor('claimMiner'));
@@ -289,7 +359,7 @@ globalThis.testVaultAssembly=async(chainId,fullProfile=true)=>{
  upgradeAfterSimulation=true;
  await denied('upgradedAfterSimulation',()=>sdk.writeContract(fullProfile?verify:reveal));
  return {failures,sends,runtimeA,tokenA,vaultA,user:a(9),resolverReads,receiptRequests,tokenBalance,
-  claimReceipts,commitReceipt,revealReceipt,verifyReceipt};
+  claimReceipts,checkpointReverts,commitReceipt,revealReceipt,verifyReceipt};
 };
 const miniAppRoot = createRoot(document.getElementById('mini-app-root'));
 const miniAppManifest = { artifactId: 'app_binance-test', schemaVersion: 2, mode: 'mini-app', appModel: 'standalone', slug: 'binance-test', match: { bindings: [] } };
@@ -659,6 +729,49 @@ export const getWalletClient=async()=>globalThis.env.walletClient;export const s
  assert.equal(legacy.commitReceipt.status,'success');
  assert.equal(legacy.revealReceipt.status,'success');
  assert.equal(legacy.tokenBalance,0n);
+ const upgraded=await page.evaluate(chain=>testVaultAssembly(chain,true,true),chainId);
+ const v13Methods=['claimBurnPowerReward','checkpoint','checkpointFarmStats','clearExpiredTapeout','openFarmStakeWithProof','burnForFarmPower'];
+ const v13ExtraSends=v13Methods.map(functionName=>({target:upgraded.runtimeA,functionName,value:'0'}));
+ assert.deepEqual(upgraded.sends,[...expectedSends.slice(0,-1),...v13ExtraSends,expectedSends.at(-1)]);
+ assert.equal(upgraded.receiptRequests.length,upgraded.sends.length);
+ for(const functionName of v13Methods)assert.equal(upgraded.claimReceipts[functionName].status,'success');
+ for(const functionName of ['checkpoint','checkpointFarmStats']){
+  assert.deepEqual(upgraded.claimReceipts[functionName].result,[false,100n]);
  }
- assert.deepEqual(errors,[]);console.log('Provider browser checks passed ('+(packaged?'package':'source')+'), including all 17 assembly methods, mocked claim payouts and reverted receipts, bounded token spending, project isolation, and legacy declarations on BNB chains 56 and 97.');
+ for(const functionName of ['claimMany','claimRewards']){
+  const oldReceipt=vaultAssembly.claimReceipts[functionName];
+  assert.equal(Object.hasOwn(oldReceipt.result,'minerBurnAmounts'),false);
+  const receipt=upgraded.claimReceipts[functionName];
+  const count=functionName==='claimMany'?1:20;
+  assert.equal(receipt.status,'success');
+  assert.deepEqual(receipt.result.minerBurnAmounts,Array(count).fill(2n));
+  assert.deepEqual(receipt.result.minerPayoutWads,Array(count).fill(5n));
+  assert.equal(receipt.result.totalMinerBurn,BigInt(count)*2n);
+ }
+ assert.equal(upgraded.claimReceipts.claimRewards.result.positiveCount,22n);
+ assert.equal(upgraded.claimReceipts.claimRewards.receivedTokenWei,66n);
+ assert.match(upgraded.failures.legacyJoin,/selector-not-allowed/);
+ assert.match(upgraded.failures.claimForOther,/account/);
+ assert.notEqual(upgraded.failures.joinCodeTooShort,'allowed');
+ const expectedV13Failures={
+  checkpointZero:/invalid-checkpoint-steps/,
+  checkpointOverCap:/invalid-checkpoint-steps/,
+  farmCheckpointOverCap:/invalid-checkpoint-steps/,
+  clearWithValue:/value-mismatch/,
+  stakeOverCap:/spend-cap-exceeded/,
+  burnOverCap:/spend-cap-exceeded/,
+  stakeInsufficientAllowance:/insufficient-allowance/,
+  burnWithoutMinPower:/invalid-min-power/,
+  minerBatchTooLarge:/claim-batch-limit/,
+  stakeBatchTooLarge:/claim-batch-limit/,
+  farmBatchTooLarge:/claim-batch-limit/,
+ };
+ for(const [name,expected] of Object.entries(expectedV13Failures))assert.match(upgraded.failures[name],expected,name);
+ const decodedCheckpointError={errorName:'CheckpointRequired',args:[42n]};
+ assert.deepEqual(upgraded.checkpointReverts,{
+  simulateContract:decodedCheckpointError,
+  writeContract:decodedCheckpointError,
+ });
+ }
+ assert.deepEqual(errors,[]);console.log('Provider browser checks passed ('+(packaged?'package':'source')+'), including legacy and TAPEX v1.3 assembly methods, mocked claim payouts and reverted receipts, bounded token spending, and project isolation on BNB chains 56 and 97.');
 } finally {await browser?.close();if(server)await new Promise(r=>server.close(r));await rm(tmp,{recursive:true,force:true});}

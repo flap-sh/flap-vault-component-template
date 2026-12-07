@@ -179,6 +179,10 @@ async function main() {
     throw new Error("The shared UI export must include the controlled VideoSessionPlayer.");
   }
   const sdkModule = await import(`${pathToFileURL(path.join(packageDir, "sdk.js")).href}?verify=${Date.now()}`);
+  const farmCode = sdkModule.encodeVaultAssemblyFarmCode?.("AB123456");
+  if (farmCode?.code !== "0x4142313233343536" || farmCode.id !== 0x4142313233343536n) {
+    throw new Error("Vault assembly farm code encoding is missing from the public SDK.");
+  }
   const hostModule = await import(`${pathToFileURL(path.join(packageDir, "host.js")).href}?verify=${Date.now()}`);
   if ("VaultRuntimeProvider" in sdkModule || typeof hostModule.VaultRuntimeProvider !== "function") throw new Error("Provider must be host-only.");
   if (runtimeContract.sdkFeatures?.resolvedWriteConstraints !== 1) throw new Error("The shared runtime must declare resolved write constraints v1.");
@@ -308,6 +312,9 @@ async function main() {
     throw new Error("Controlled image/text upload handler is missing from the runtime server export.");
   }
   const sdkTypes = await readDeclarationGraph(path.join(packageDir, "sdk.d.mts"));
+  if (!sdkTypes.includes("encodeVaultAssemblyFarmCode")) {
+    throw new Error("Vault assembly farm code encoding is missing from the public SDK types.");
+  }
   if (!sdkTypes.includes("uploadImage(") || !sdkTypes.includes("uploadText(") || !sdkTypes.includes("createLocalMediaUploader")) {
     throw new Error("Controlled image/text upload API is missing from the public SDK types.");
   }
