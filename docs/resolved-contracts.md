@@ -41,7 +41,7 @@ For writes, the runtime re-resolves the address, checks code and fixed predicate
 
 ## Deliberately bounded rules
 
-- At most 8 definitions per factory binding, 16 write signatures per ordinary definition, 8 fixed checks. Ordinary resolver signatures are view/pure, have 1-32 inputs and exactly one address output. The reserved assembly profile has one zero-argument resolver and up to 17 exact write signatures.
+- At most 8 definitions per factory binding, 16 write signatures per ordinary definition, 8 fixed checks. Ordinary resolver signatures are view/pure, have 1-32 inputs and exactly one address output. The reserved assembly profile has one zero-argument resolver and a fixed list of reviewed write ABIs.
 - Writes require an exact declared selector and reviewed ABI encoding. A literal `execute` signature is allowed only when explicitly listed in `allow` on a human-reviewed resolver and called with its genuine handle; it may accept dynamic `bytes`, including tuple/array forms. `executeCall`, `executeBatch`, multicall, delegatecall, approvals and listed administrative methods/selectors remain excluded. Dynamic `bytes` inputs remain excluded for other write methods. These syntactic rules do not establish method safety; review the code and arguments.
 - Native value defaults to zero. `payable: true` requires a positive decimal `maxValueWei` and the selected function must be payable. The cap is per transaction, not a cumulative spending limit. General fee/gas ceilings remain unchanged.
 - `read` defaults to `"any"` view/pure ABI methods; use a signature list for tighter reads.
@@ -122,6 +122,28 @@ For live testnet acceptance, use two projects on the same Factory. The wallet on
 Continue on A with token approval, staking, fuel and each configured claim. Verify the approval target and spender, the successful receipts, post-transaction allowance and balances, and the live stake, fuel and reward state. Use a project with staking and fuel enabled and an eligible wallet with tokens, a miner, a farm or position, and claimable balances. On A, a B Runtime spender, unreviewed recipient or excess amount must fail before the wallet request.
 
 On a project with farms enabled, check creation with the live quote, upgrade an eligible farm, and join and exit using a verified miner. Check receipts and the farm's level, membership and token balance after the relevant actions.
+
+### TAPEX Next v1.3
+
+Keep `vault-assembly-v1` and use the same genuine handle for simulation and writes. All nine v1.3 writes described below take zero native value. Use the ABI for the deployed implementation in both `VaultABI.ts` and `allow`. Legacy and v1.3 `claimMany` and `claimRewards` share their selectors. Declare one return ABI per selector. The v1.3 tuples end with `minerBurnAmounts`, `minerPayoutWads`, and `totalMinerBurn`, in that order. Artifacts that use the legacy tuple keep their existing declaration.
+
+| Write | SDK rule |
+| --- | --- |
+| `joinFarm(uint256,bytes8)` | Use the public farm code returned by `encodeVaultAssemblyFarmCode`. The legacy `joinFarm(uint256,uint256)` remains available when explicitly declared. |
+| `claimBurnPowerReward(uint256)`, `claimMany(uint256[])`, `claimRewards(address,uint256[],uint256[],uint256[])` | The deployed contract determines entitlement. Each v1.3 batch list can contain at most 20 entries. The `claimRewards` account must be the connected wallet. |
+| `checkpoint(uint256)`, `checkpointFarmStats(uint256,uint256)` | Pass a positive `maxSteps` of at most 200 for the global checkpoint and 100 for a farm. |
+| `clearExpiredTapeout(address,bytes32)` | The action is permissionless and the contract checks expiry. The Vault UI uses the connected wallet as `designer` when clearing a commitment from that wallet's own assembly flow. |
+| `openFarmStakeWithProof(uint256,bytes8,uint256,uint256,bytes)`, `burnForFarmPower(bytes8,uint256,uint256,bytes)` | Pass a positive `amount` in project-token base units and a positive `minPower`. The amount is the third stake argument and second burn argument. The approval, allowance and spend checks apply to the current project token and reviewed Runtime. The deployed contract validates the proof during SDK simulation and again on chain. |
+
+Import `encodeVaultAssemblyFarmCode` from `@/src/sdk`. Pass the plain public code as exactly eight UTF-8 bytes. The helper returns `code` for `bytes8` arguments and `id` for numeric farm ID arguments, including the `claimRewards` farm list. For the F009 membership flow, require a verified, unlisted miner owned by the connected wallet. Show the one-hour lock and the owner's commission at the current farm level.
+
+For staking and burning, use the deployed `previewParticipation` ABI through the ordinary SDK read path. Derive `minPower` from the preview using the same price proof as the write and apply the user's slippage tolerance. Show the project-token debit and expected base power before confirmation. For staking, show that funds stay locked until maturity and that the unlock time rounds up to a whole hour. For burning, show that the transfer to `DEAD` is irreversible. Preserve the confirmed `minPower` through simulation and submission. Use `0x` for the token-denominated route. USD-denominated power uses the entry price (F023). Acquire its proof after the allowance step and refresh it after 40 seconds. If a refreshed quote changes the terms the user confirmed, present them again before submitting. If allowance is insufficient, request the precise required allowance to the reviewed Runtime and re-read it after a successful approval receipt.
+
+Use the deployed `previewClaimRewards` ABI to show `nextPayout` and `nextBurn` before signing a claim with decay enabled. Explain that claiming reduces the payout ratio for later claims and burns the withheld portion. After confirmation, read `RewardsClaimed` or `MinerBatchClaimed` for actual results, or label the pre-signature preview as an estimate. Refresh the affected reward and balance reads after success.
+
+Include the deployed contract's `CheckpointRequired` error fragment in the SDK request ABI. The SDK preserves custom error fragments for decoding and uses the reviewed function ABI for the call. On `CheckpointRequired`, ask the user to confirm a checkpoint transaction. After a successful receipt, read the actual `asOf` cursor and completion state. An updated `complete=false` indicates partial progress. Refresh the preview and any required price proof before offering to retry the original action.
+
+Roll out the matching template checker, Workbench checker and host SDK before accepting a new v1.3 artifact. Rebuild the exact UI source package with the compatible release, review the resulting manifest and component digests for the intended deployment, and verify the contract links and code pins. Host approval remains scoped to that artifact and deployment. SDK fixture tests cover the write policy. Verification of the TAPEX UI, price-proof route and resulting balances requires the actual v1.3 source package and deployed contracts.
 
 ## Validation and release
 

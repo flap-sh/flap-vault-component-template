@@ -21,7 +21,18 @@ const [vaultAssemblyResolver, ...vaultAssemblyWrites] = parseAbi([
   "function upgradeFarm(uint256 id)",
   "function joinFarm(uint256 id,uint256 farmId)",
   "function exitFarm(uint256 id)",
+  "function joinFarm(uint256 id,bytes8 code)",
+  "function claimBurnPowerReward(uint256 farmId) returns (uint256)",
+  "function checkpoint(uint256 maxSteps) returns (bool complete,uint64 asOf)",
+  "function checkpointFarmStats(uint256 id,uint256 maxSteps) returns (bool complete,uint64 asOf)",
+  "function clearExpiredTapeout(address designer,bytes32 commitment)",
+  "function openFarmStakeWithProof(uint256 tier,bytes8 code,uint256 amount,uint256 minPower,bytes proof) returns (uint256)",
+  "function burnForFarmPower(bytes8 code,uint256 amount,uint256 minPower,bytes proof) returns (uint256)",
+  // A binding chooses one result ABI for each claim selector.
+  "function claimMany(uint256[] minerIds) returns ((address token,address account,uint256[] minerIds,uint256[] amounts,uint256 total,uint256 positiveCount,uint64 asOf,bool complete,uint64 nextExpiry,uint256 asOfBlock,uint256[] minerBurnAmounts,uint256[] minerPayoutWads,uint256 totalMinerBurn))",
+  "function claimRewards(address account,uint256[] miners,uint256[] stakes,uint256[] farms) returns ((address token,address account,(uint256[] ids,uint256[] amounts,uint256 total) miners,(uint256[] ids,uint256[] amounts,uint256 total) stakes,(uint256[] ids,uint256[] amounts,uint256 total) farms,uint256 total,uint256 positiveCount,uint256 asOfBlock,uint64 asOf,bool complete,uint64 nextExpiry,uint256[] minerBurnAmounts,uint256[] minerPayoutWads,uint256 totalMinerBurn))",
 ]);
+const maxVaultAssemblyWrites = new Set(vaultAssemblyWrites.map(toFunctionSelector)).size;
 
 const forbiddenName = /^(?:execute(?:Call|Batch)?|multicall|delegatecall|approve|increaseAllowance|decreaseAllowance|setApprovalForAll|transferOwnership|acceptOwnership|upgradeTo.*|setConfig|setSwapPath|setSplit)$/i;
 const forbiddenSignatures = ["executeCall(address,uint256,bytes)", "approve(address,uint256)", "setApprovalForAll(address,bool)", "transferOwnership(address)", "upgradeTo(address)", "upgradeToAndCall(address,bytes)"];
@@ -55,10 +66,11 @@ function parseVaultAssembly(input) {
     && input.label === "vault", "invalid-assembly-declaration");
   requireRule(sameFunction(func(input.resolver), vaultAssemblyResolver), "invalid-assembly-resolver");
   requireRule(Array.isArray(input.allow) && input.allow.length >= 2
-    && input.allow.length <= vaultAssemblyWrites.length, "invalid-assembly-writes");
+    && input.allow.length <= maxVaultAssemblyWrites, "invalid-assembly-writes");
   const declared = input.allow.map(func);
   const writes = vaultAssemblyWrites.filter((method) => declared.some((entry) => sameFunction(entry, method)));
   requireRule(writes.length === declared.length
+    && new Set(writes.map(toFunctionSelector)).size === writes.length
     && vaultAssemblyWrites.slice(0, 2).every((method) => writes.includes(method)), "invalid-assembly-writes");
   return { definition: structuredClone(input), resolver: structuredClone(vaultAssemblyResolver), writes: structuredClone(writes), reads: [] };
 }

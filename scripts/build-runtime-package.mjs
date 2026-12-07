@@ -282,6 +282,9 @@ The same binding may request reviewed token approval, farm creation, upgrade,
 join and exit, staking, fuel and claim methods. A host token code pin and finite
 allowance cap are required for approval, creation, upgrade, staking and fuel.
 The spender is the current verified Runtime.
+TAPEX v1.3 can declare scoped proof-based stake and burn methods, bounded settlement
+steps and the exact updated claim returns. Use \`encodeVaultAssemblyFarmCode\`
+from \`./sdk\` for the public farm code's bytes8 and uint256 arguments.
 This profile advertises \`sdkFeatures.vaultAssembly = 1\`.
 See the [host and artifact setup](https://github.com/flap-sh/flap-vault-component-template/blob/main/docs/resolved-contracts.md#host-approved-vault-assembly).
 

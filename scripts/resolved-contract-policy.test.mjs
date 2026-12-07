@@ -31,6 +31,19 @@ const farmActions = [
   "function joinFarm(uint256 id,uint256 farmId)",
   "function exitFarm(uint256 id)",
 ];
+const farmActionsV13 = [
+  "function joinFarm(uint256 id,bytes8 code)",
+  "function claimBurnPowerReward(uint256 farmId) returns (uint256)",
+  "function checkpoint(uint256 maxSteps) returns (bool complete,uint64 asOf)",
+  "function checkpointFarmStats(uint256 id,uint256 maxSteps) returns (bool complete,uint64 asOf)",
+  "function clearExpiredTapeout(address designer,bytes32 commitment)",
+  "function openFarmStakeWithProof(uint256 tier,bytes8 code,uint256 amount,uint256 minPower,bytes proof) returns (uint256)",
+  "function burnForFarmPower(bytes8 code,uint256 amount,uint256 minPower,bytes proof) returns (uint256)",
+];
+const claimActionsV13 = [
+  "function claimMany(uint256[] minerIds) returns ((address token,address account,uint256[] minerIds,uint256[] amounts,uint256 total,uint256 positiveCount,uint64 asOf,bool complete,uint64 nextExpiry,uint256 asOfBlock,uint256[] minerBurnAmounts,uint256[] minerPayoutWads,uint256 totalMinerBurn))",
+  "function claimRewards(address account,uint256[] miners,uint256[] stakes,uint256[] farms) returns ((address token,address account,(uint256[] ids,uint256[] amounts,uint256 total) miners,(uint256[] ids,uint256[] amounts,uint256 total) stakes,(uint256[] ids,uint256[] amounts,uint256 total) farms,uint256 total,uint256 positiveCount,uint256 asOfBlock,uint64 asOf,bool complete,uint64 nextExpiry,uint256[] minerBurnAmounts,uint256[] minerPayoutWads,uint256 totalMinerBurn))",
+];
 
 test("Existing two-method Vault assembly declarations retain their BNB Chain factory scope", () => {
   const binding = { chainId: 97, factoryAddress: "0x123", resolvedContracts: [declaration] };
@@ -209,6 +222,67 @@ test("Vault assembly compares nested claim return types recursively", () => {
     assert.throws(() => parseResolvedContract({ ...declaration, allow: [...declaration.allow, invalid] }), /invalid-assembly-writes/);
   }
 });
+
+test("Vault assembly accepts the exact v1.3 writes and preserves spending review", () => {
+  const allow = [...declaration.allow, ...farmActionsV13, ...claimActionsV13];
+  const updated = { ...declaration, allow };
+  const binding = { chainId: 56, factoryAddress: "0x123", resolvedContracts: [updated] };
+  assert.deepEqual(parseResolvedContract(updated).writes.map((method) => method.name), [
+    "commitTapeout", "revealTapeout", "joinFarm", "claimBurnPowerReward", "checkpoint",
+    "checkpointFarmStats", "clearExpiredTapeout", "openFarmStakeWithProof",
+    "burnForFarmPower", "claimMany", "claimRewards",
+  ]);
+  const [review] = checkResolvedContractDeclarations([updated], "field", binding);
+  assert.equal(review.ruleId, "manual-review/resolved-contract");
+  assert.deepEqual(review.allow, allow);
+
+  for (const action of farmActionsV13.slice(-2)) {
+    const spender = { ...declaration, allow: [...declaration.allow, action] };
+    const [spendingReview] = checkResolvedContractDeclarations([spender], "field", binding);
+    assert.match(spendingReview.message, /Runtime spender and bounded approval amount/);
+    assert.throws(() => parseResolvedContract({
+      ...spender,
+      allow: [...declaration.allow, action.replace("bytes proof", "bytes32 proof")],
+    }), /invalid-assembly-writes/);
+  }
+
+  const maximalAllow = [
+    ...declaration.allow, verifyMiner, ...tokenActions.slice(0, -2), ...farmActions,
+    ...farmActionsV13, ...claimActionsV13,
+  ];
+  assert.equal(maximalAllow.length, 24);
+  assert.equal(parseResolvedContract({ ...declaration, allow: maximalAllow }).writes.length, 24);
+});
+
+test("A Vault assembly binding declares one reviewed result ABI per claim selector", () => {
+  const legacyClaims = tokenActions.slice(-2);
+  for (const [index, action] of claimActionsV13.entries()) {
+    for (const variant of [legacyClaims[index], action]) {
+      const parsed = parseResolvedContract({ ...declaration, allow: [...declaration.allow, variant] });
+      const fields = parsed.writes[2].outputs[0].components;
+      if (variant === action) {
+        assert.deepEqual(fields.slice(-3).map((field) => field.name), [
+          "minerBurnAmounts", "minerPayoutWads", "totalMinerBurn",
+        ]);
+      } else {
+        assert.equal(fields.length, index === 0 ? 10 : 11);
+      }
+    }
+    for (const invalid of [
+      [legacyClaims[index], action],
+      [action, action],
+      [action.replace("uint256[] minerPayoutWads", "uint256 minerPayoutWads")],
+      [action.replace("uint256 totalMinerBurn", "uint64 totalMinerBurn")],
+      [action.replace(" returns ", " payable returns ")],
+    ]) {
+      assert.throws(() => parseResolvedContract({
+        ...declaration,
+        allow: [...declaration.allow, ...invalid],
+      }), /invalid-assembly-writes/);
+    }
+  }
+});
+
 test("declarations still reject other execution methods, approvals, dynamic calldata and invalid resolver/check/value rules",()=>{
  for(const patch of [
   {resolver:"function poolOf(uint256) returns(address)"},{resolver:"function poolOf(uint256) view returns(address,uint256)"},{resolver:"function poolOf() view returns(address)"},
