@@ -9,7 +9,7 @@ Decide where users will participate and who creates the Launcher.
 | Integration | What to build |
 | --- | --- |
 | **Standalone Mini App v2** | Implement the applicable creation, participation, claim, and refund flows at `/apps/<slug>` or an app subroute. To accept traffic from Flap Launch Pages, shared links, or other Launcher entries, also submit a lightweight `Launcher` detail component. It can display launch status or automatically redirect once it resolves the project in the Mini App. Users complete the actions in the app. [Mini App guide](../../docs/from-zero-mini-app.md) · [Automatic redirect](#redirect-from-launcher-details) |
-| **Reusable Launcher Factory for users** | If users will enter the factory address on Flap to configure and create their own Launchers, build `LauncherConfig` and `Launcher`. The creation component handles inputs, review, and confirmation. The detail component shows progress and issuance and provides the participation actions supported by the contract. Add a companion Vault UI if the token needs a custom Vault panel for revenue, claims, or other Vault operations. [Creation and detail](#preview-a-creation-form-and-detail) · [Vault UI](#develop-a-vault-ui) |
+| **Reusable Launcher Factory for users** | Use the [default form](#default-launcher-creation-form) for a compatible factory without a bound UI. If your project needs a custom form and launch page, build `LauncherConfig` and `Launcher`. Add a companion Vault UI if the token needs a custom panel for revenue, claims, or other Vault operations. [Custom creation and detail](#preview-a-creation-form-and-detail) · [Vault UI](#develop-a-vault-ui) |
 | **One-off Launcher created by the project** | Use the project's authorized wallet to run a script that encodes the factory configuration and calls `Portal.newLauncher` on testnet. The user-facing entry only needs the `Launcher` detail component. Implement participation or minting, post-launch claims, and refunds as supported by the deployed contract. If an existing Mini App handles these actions, the detail component can send users there. [Detail integration](#build-a-read-only-launcher-detail) · [Test detail actions](#test-creation-and-participation-with-a-wallet) |
 
 A Vault UI renders Vault data and operations on the token's tax-info page. Use the Vault UI workflow when building just that panel. Package the Mini App and its optional Launcher entry separately. Test transactions initiated from Launcher pages in a BSC Testnet Preview that supports the wallet bridge.
@@ -18,9 +18,25 @@ After creating a Launcher by script, share the chain, Launcher Factory address, 
 
 ## UI
 
-Pool Launch contracts provide the data for the default UI. At creation, the Portal attempts to read the Launcher's `description()` JSON for the creation event. The Launcher Factory's `launcherDataSchema()` describes its creation inputs. A Vault Factory supplies `vaultDataSchema()` for its configuration, and a Vault supplies `vaultUISchema()` for its user-facing reads and actions. [Build on the Pool Launch protocol](https://docs.utter.cash/en/flap/v2/developers/pool-launch/build-on-pool-launch#2-ui)
+Pool Launch contracts provide the data for the default UI. At creation, the Portal attempts to read the Launcher's `description()` JSON for the creation event. The Launcher Factory's `launcherDataSchema()` describes its creation inputs. A Vault Factory supplies `vaultDataSchema()` for its configuration, and a Vault supplies `vaultUISchema()` for its user-facing reads and actions. [Launcher Factory interface](https://docs.flap.sh/en/flap/v2/developers/pool-launch/build-on-pool-launch#launcher-factory-interface)
 
 A custom Launcher UI can provide creation and detail together, or just the detail page. `LauncherConfig` renders the project's creation form and review. `Launcher` renders the instance state. A companion Vault UI is a separate component that uses the Vault SDK. The factories remain separate contracts and each artifact has its own binding.
+
+### Default Launcher creation form
+
+On a Flap deployment that supports the default form, open `/create/launcher` and enter your factory address. The Portal must have enabled the factory, its `factorySpecVersion()` must return `lf-v1`, and the factory must have no UI artifact bound to it. Flap uses `launcherDataSchema()` to decide which inputs to show. A factory that needs an address generated during creation should use its project's creation page.
+
+Start with the [complete BNB raise example](launcher-create-schema.example.json). The object inside `chainSchema` describes the Solidity struct that `launcherDataSchema()` returns. Give each field a unique `name`, use its `description` as the user-facing label, and set `isArray` to `false` for a single configuration struct.
+
+| Field | `fieldType` | `decimals` | What the factory receives |
+| --- | --- | --- | --- |
+| Logo upload | `image:metadataCid` | `0` | The token metadata's IPFS CID as a `string`. The form handles image upload and preview. |
+| Dropdown | `select:uint16:1,5,10` | `0` | The selected value as a `uint16`. Use comma-separated, unique values that fit the declared type. |
+| BNB amount | `amount:BNB` | `18` | Wei as a `uint256`. Entering `5` encodes `5000000000000000000`. |
+| Date and time | `time` | `0` | Unix seconds as a `uint256`. The picker displays UTC. |
+| Text, wallet address, or toggle | `string`, `address`, or `bool` | `0` | The corresponding Solidity type. |
+
+Flap encodes the values in `fields` order. For this example, `_newLauncher()` must decode one struct with these types in order, `string, string, string, uint16, uint256, uint256, uint256, address, bool`. If creation requires a BNB payment, it goes in the transaction's `msg.value`. You can expose `quoteCreationFee()` to return the payment in wei so Flap can fill it in.
 
 ## Develop a Vault UI
 
