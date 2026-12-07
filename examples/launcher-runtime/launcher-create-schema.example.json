@@ -4,7 +4,7 @@
     "fields": [
       { "name": "name", "fieldType": "string", "description": "Token name", "decimals": 0 },
       { "name": "symbol", "fieldType": "string", "description": "Token symbol", "decimals": 0 },
-      { "name": "meta", "fieldType": "image:metadataCid", "description": "Token logo", "decimals": 0 },
+      { "name": "meta", "fieldType": "image", "description": "Token logo", "decimals": 0 },
       { "name": "maxMintsPerWallet", "fieldType": "select:uint16:1,5,10", "description": "Maximum mints per wallet", "decimals": 0 },
       { "name": "targetRaise", "fieldType": "amount:BNB", "description": "Raise target", "decimals": 18 },
       { "name": "startsAt", "fieldType": "time", "description": "Start time", "decimals": 0 },

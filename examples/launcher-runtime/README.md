@@ -30,7 +30,7 @@ Start with the [complete BNB raise example](launcher-create-schema.example.json)
 
 | Field | `fieldType` | `decimals` | What the factory receives |
 | --- | --- | --- | --- |
-| Logo upload | `image:metadataCid` | `0` | The token metadata's IPFS CID as a `string`. The form handles image upload and preview. |
+| Logo upload | `image` | `0` | The form uploads and previews the image. The factory receives the token metadata's IPFS CID as a `string`. |
 | Dropdown | `select:uint16:1,5,10` | `0` | The selected value as a `uint16`. Use comma-separated, unique values that fit the declared type. |
 | BNB amount | `amount:BNB` | `18` | Wei as a `uint256`. Entering `5` encodes `5000000000000000000`. |
 | Date and time | `time` | `0` | Unix seconds as a `uint256`. The picker displays UTC. |

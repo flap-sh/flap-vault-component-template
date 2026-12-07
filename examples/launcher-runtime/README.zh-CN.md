@@ -36,7 +36,7 @@ Vault UI 位于代币的税费信息页，展示 Vault 的业务数据和操作�
 
 | 想显示什么 | `fieldType` 怎么填 | `decimals` | 合约收到什么 |
 | --- | --- | --- | --- |
-| Logo 上传 | `image:metadataCid` | `0` | 页面负责上传和预览，合约用 `string` 收代币元数据的 IPFS CID。 |
+| Logo 上传 | `image` | `0` | 页面负责上传和预览，合约收到代币资料的 IPFS CID，类型是 `string`。 |
 | 下拉框 | `select:uint16:1,5,10` | `0` | 选 `5` 就收到 `uint16` 的 `5`。选项用逗号隔开，不能重复，数值要在类型范围内。 |
 | BNB 金额 | `amount:BNB` | `18` | 填 `5` 就收到 `uint256` 的 `5000000000000000000` wei。 |
 | 日期时间 | `time` | `0` | 页面按 UTC 显示，合约用 `uint256` 收 Unix 秒。 |
