@@ -34,7 +34,7 @@ export interface MiniAppSdk extends BinanceTokenMarketSdk {
   forChain(chainId: number): FlapChainSdk;
 }
 export function MiniAppRuntimeProvider({ manifest, session, i18n, notify, runtime, router, signing, children }: {
-  manifest: VaultManifest; session: MiniAppSession; i18n: FlapI18n; notify: FlapNotify; children: ReactNode; runtime?: FlapWalletRuntime; router?: MiniAppRouterAdapter;
+  manifest: VaultManifest; session: MiniAppSession; i18n: FlapI18n; notify: FlapNotify; children: ReactNode; runtime?: FlapWalletRuntime; router?: MiniAppRouterAdapter; signing?: MiniAppSigning;
 }) {
   const current = useRef({ manifest, runtime, signing }); current.current = { manifest, runtime, signing };
   const binanceTokenMarket = useMemo(() => createBinanceTokenMarketSdk(() => current.current.manifest.endpoints), []);
