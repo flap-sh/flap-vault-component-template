@@ -1,5 +1,5 @@
 "use client";
-import { useContext, useEffect, useMemo, useRef, type ReactNode } from "react";
+import { useContext, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import type { Address, FlapI18n, FlapNotify, VaultManifest } from "./types";
 import { MiniAppContext, MiniAppRoutingContext } from "./runtimeStore";
 import { createFlapChainSdk, type FlapChainSdk, type FlapWalletRuntime } from "./flapChainRuntime";
@@ -41,14 +41,15 @@ export function MiniAppRuntimeProvider({ manifest, session, i18n, notify, runtim
   const current = useRef({ manifest, runtime, signing, signingAccount });
   current.current = { manifest, runtime, signing, signingAccount };
   const lifetime = useRef({ active: true, revision: 0 });
-  useEffect(() => {
+  // Invalidate requests at commit, even if the next render restores the original context.
+  useLayoutEffect(() => {
     const scope = lifetime.current;
     scope.active = true;
     return () => {
       scope.active = false;
       scope.revision += 1;
     };
-  }, []);
+  }, [manifest, runtime, signing, signingAccount]);
   const binanceTokenMarket = useMemo(() => createBinanceTokenMarketSdk(() => current.current.manifest.endpoints), []);
   const sdk = useMemo<MiniAppSdk>(() => {
     const writableChains = [...(manifest.walletChains ?? [])];
