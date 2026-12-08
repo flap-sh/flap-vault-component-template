@@ -34,7 +34,7 @@ ${script === "signer" ? "<pre></pre>" : ""}
 await Promise.all([
   serve(appOrigin, "example", ["example", "sdk", "protocol"], "Mini App signing preview",
     "Compare the test fingerprint across fresh sessions and devices. Use a disposable testnet wallet.", "Open signing window"),
-  serve(signerOrigin, "signer", ["signer", "worker", "protocol"], "Flap local signing test",
+  serve(signerOrigin, "signer", ["signer", "protocol"], "Flap local signing test",
     "Test only. Review the fixed message before approving in your wallet.", "Request wallet signature"),
 ]);
 console.log(appOrigin);

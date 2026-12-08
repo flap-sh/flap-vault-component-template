@@ -9,10 +9,10 @@ test("fixed test-domain message uses UTF-8 bytes and chain 97", () => {
 });
 
 test("only returns allowed result fields for the matching request", () => {
-  const data = { request: "a", status: "ready", fingerprint: "a".repeat(64), signature: "secret" };
+  const data = { request: "a", status: "ready", signature: "0x" + "a".repeat(130), seed: "private" };
   assert.equal(readResult(data, "b"), undefined);
-  assert.equal(readResult({ ...data, fingerprint: "invalid" }, "a"), undefined);
-  assert.deepEqual(readResult(data, "a"), { status: "ready", fingerprint: data.fingerprint });
+  assert.equal(readResult({ ...data, signature: "invalid" }, "a"), undefined);
+  assert.deepEqual(readResult(data, "a"), { status: "ready", signature: data.signature });
   assert.deepEqual(readResult({ request: "a", status: "wrong-chain" }, "a"), { status: "wrong-chain" });
   assert.equal(readResult({ request: "a", status: "unknown" }, "a"), undefined);
   assert.equal(isSignature("0x" + "a".repeat(130)), true);

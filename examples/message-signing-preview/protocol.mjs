@@ -9,7 +9,7 @@ export const message = [
   "This request sends no transaction. Do not share any signature.",
   "Application: flap-message-signing-preview",
   "Chain: 97",
-  "Version: 1",
+  "Version: 2",
 ].join("\n");
 export const isAccount = (value) => typeof value === "string" && /^0x[0-9a-f]{40}$/i.test(value);
 export const isRequest = (value) => typeof value === "string" && /^[0-9a-f-]{36}$/i.test(value);
@@ -17,8 +17,8 @@ export const isSignature = (value) => typeof value === "string" && /^0x[0-9a-f]{
 export const messageHex = () => "0x" + Array.from(new TextEncoder().encode(message), (byte) => byte.toString(16).padStart(2, "0")).join("");
 export function readResult(data, request) {
   if (data?.request !== request) return;
-  if (data.status === "ready" && typeof data.fingerprint === "string" && /^[0-9a-f]{64}$/.test(data.fingerprint)) {
-    return { status: "ready", fingerprint: data.fingerprint };
+  if (data.status === "ready" && isSignature(data.signature)) {
+    return { status: "ready", signature: data.signature };
   }
   if (["cancelled", "unavailable", "wrong-chain", "context-changed", "failed"].includes(data.status)) {
     return { status: data.status };

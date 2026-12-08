@@ -6,7 +6,6 @@ const origin = params.get("origin");
 const expectedAccount = params.get("account");
 const opener = window.opener;
 const button = document.querySelector("button");
-const status = document.querySelector("output");
 document.querySelector("pre").textContent = message;
 
 function result(status, details = {}) {
@@ -22,7 +21,6 @@ button.addEventListener("click", async () => {
 
   let changed = false;
   const invalidate = () => { changed = true; };
-  let worker;
   try {
     const [account] = await provider.request({ method: "eth_requestAccounts" });
     if (!isAccount(account)) return result("unavailable");
@@ -36,19 +34,10 @@ button.addEventListener("click", async () => {
     if (changed || current?.toLowerCase() !== account.toLowerCase() ||
       await provider.request({ method: "eth_chainId" }) !== testChain || changed) return result("context-changed");
 
-    status.textContent = "Checking recovery fingerprint…";
-    worker = new Worker("/worker.mjs", { type: "module" });
-    const fingerprint = await new Promise((resolve, reject) => {
-      worker.onmessage = (event) => resolve(event.data);
-      worker.onerror = reject;
-      worker.postMessage(signature);
-    });
-    if (changed) return result("context-changed");
-    result("ready", { fingerprint });
+    result("ready", { signature });
   } catch (error) {
     result(changed ? "context-changed" : error?.code === 4001 ? "cancelled" : "failed");
   } finally {
-    worker?.terminate();
     for (const event of ["accountsChanged", "chainChanged", "disconnect"]) provider.removeListener(event, invalidate);
   }
 });

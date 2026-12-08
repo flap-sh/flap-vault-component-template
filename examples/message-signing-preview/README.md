@@ -14,7 +14,7 @@ node examples/message-signing-preview/serve.mjs
 
 - 同一钱包连续打开两次，比较两次公开指纹。换浏览器或设备也重复一次。
 - 分别检查拒签、关闭弹窗、错误网络和签名中途换账户。应返回对应状态，页面不会显示新指纹。
-- 从开发者工具验证 Mini App 收到的结果只有状态和公开指纹。请反馈钱包名称、版本、是否恢复出同一指纹。请勿发送原始钱包签名、seed 或私钥。
+- 从开发者工具验证 Mini App 收到的结果只有状态和原始签名，示例页面仅显示本地计算的测试指纹。请反馈钱包名称、版本、是否恢复出同一指纹。请勿发送原始钱包签名、seed 或私钥。
 
 ## SDK 调用示例
 
@@ -22,10 +22,10 @@ node examples/message-signing-preview/serve.mjs
 import { sdk } from "./sdk.mjs";
 
 const result = await sdk.signing.open(); // 用户点击后调用
-if (result.status === "ready") showFingerprint(result.fingerprint);
+if (result.status === "ready") processTestSignature(result.signature);
 ```
 
-示例接口由本地宿主演示提供。合约读写仍由现有 Flap SDK 负责。签名页使用独立 loopback origin，使用固定文案和 `personal_sign`，Worker 只返回比较用的 SHA-256 指纹。测试文案、链和指纹与 Quantum Butterflies 资产密钥派生隔离。这份原型用于验证钱包签名稳定性与宿主通信，WOTS 承诺、存量 NFT 恢复及 Q-02 操作状态需要用 Tom 的实现另行联调。
+示例接口由本地宿主演示提供。合约读写仍由现有 Flap SDK 负责。签名页使用独立 loopback origin，使用固定文案和 `personal_sign`，宿主返回原始测试签名，示例页面自行计算 SHA-256 指纹。测试文案、链和指纹与 Quantum Butterflies 资产密钥派生隔离。这份原型用于验证钱包签名稳定性与宿主通信，WOTS 承诺、存量 NFT 恢复及 Q-02 操作状态需要用 Tom 的实现另行联调。
 
 ```sh
 node --test examples/message-signing-preview/protocol.test.mjs
@@ -69,4 +69,4 @@ FLAP_PREVIEW_INSTALLED_RUNTIME=1 NEXT_PUBLIC_FLAP_LOCAL_SIGNING_SLUG=your-app-sl
 
 必须通过 `http://127.0.0.1:3000/<本地预览路径>` 打开。连接 BSC 测试网空钱包，并在独立签名页使用同一个账户。预览只为指定 App 开启能力，guest/connected fixture 不启用签名。生产宿主未接入时 `signing` 为 undefined。
 
-`ready` 返回测试指纹，适合验证 Tom 的组件、已安装 SDK 和签名宿主之间的完整调用链。固定测试文本和签名指纹与实际 NFT 密钥分开。真正的 WOTS 恢复、操作签名、Q-02 和正式包另行验收。私有 Canary 通过文件安装，只用于开发联调。
+`ready` 返回未改动的测试签名，适合验证 Tom 的组件、已安装 SDK 和签名宿主之间的完整调用链。固定测试文本和签名指纹与实际 NFT 密钥分开。真正的 WOTS 恢复、操作签名、Q-02 和正式包另行验收。私有 Canary 通过文件安装，只用于开发联调。

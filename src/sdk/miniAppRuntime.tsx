@@ -17,8 +17,19 @@ export interface MiniAppSession {
   /** Uses the host's existing session; only prompts for a signature when needed. */
   signIn(): Promise<void>;
 }
+export const MINI_APP_SIGNING_TEST_CHAIN_ID = 97;
+export const MINI_APP_SIGNING_TEST_MESSAGE = [
+  "Flap Mini App signing integration test",
+  "",
+  "TEST ONLY. Use a disposable BNB Smart Chain Testnet wallet with no assets.",
+  "This request sends no transaction. Do not share any signature.",
+  "Application: flap-message-signing-preview",
+  "Chain: 97",
+  "Version: 2",
+].join("\n");
+
 export type MiniAppSigningResult =
-  | { status: "ready"; fingerprint: string }
+  | { status: "ready"; signature: `0x${string}` }
   | { status: "busy" | "cancelled" | "unavailable" | "wrong-chain" | "context-changed" | "failed" | "popup-blocked" };
 export interface MiniAppSigning {
   open(): Promise<MiniAppSigningResult>;
@@ -50,8 +61,8 @@ export function MiniAppRuntimeProvider({ manifest, session, i18n, notify, runtim
           const result = await signing.open();
           if (!active()) return { status: "context-changed" };
           if (result.status === "ready") {
-            return /^[0-9a-f]{64}$/.test(result.fingerprint)
-              ? { status: "ready", fingerprint: result.fingerprint }
+            return /^0x[0-9a-f]{130}$/i.test(result.signature)
+              ? { status: "ready", signature: result.signature }
               : { status: "failed" };
           }
           return { status: result.status };
