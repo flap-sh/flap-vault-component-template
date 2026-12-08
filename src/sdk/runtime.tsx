@@ -241,9 +241,12 @@ export function VaultRuntimeProvider({ children, manifest, i18n, runtimeContext:
     vaultAssembly,
     getWallet: async () => {
       if (!walletClient) throw new Error("resolved-contract/wallet-unavailable");
-      const [address] = await walletClient.getAddresses();
+      const [[address], chainId] = await Promise.all([
+        walletClient.getAddresses(),
+        walletClient.getChainId(),
+      ]);
       if (!address) throw new Error("resolved-contract/wallet-unavailable");
-      return { address, chainId: await walletClient.getChainId() };
+      return { address, chainId };
     },
     warn: (message) => console.warn(message),
   }) : undefined, [publicClient, walletClient, manifest, runtimeContext, contractTargetPolicy, vaultAssembly]);
