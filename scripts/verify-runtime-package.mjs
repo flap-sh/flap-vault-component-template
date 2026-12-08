@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { deepStrictEqual } from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -215,6 +216,52 @@ async function main() {
     session: { isConnected: false, isAuthenticated: false, isLoading: false, connect() {}, async signIn() {} },
     i18n: { locale: "en", t: (key) => key }, notify: {},
   };
+  if (runtimeContract.sdkFeatures?.miniAppSigning !== 1) throw new Error("The shared runtime must advertise Mini App signing v1.");
+  let signingSdk;
+  function SigningProbe() {
+    signingSdk = sdkModule.useMiniAppSdk();
+    return null;
+  }
+  const signingProps = {
+    ...routeProps,
+    session: { ...routeProps.session, isConnected: true, address: "0x1111111111111111111111111111111111111111" },
+  };
+  renderToStaticMarkup(createElement(sdkModule.MiniAppRuntimeProvider, signingProps, createElement(SigningProbe)));
+  deepStrictEqual(signingSdk.signing, undefined, "Signing must require host opt-in.");
+
+  async function requestSignature(open) {
+    renderToStaticMarkup(createElement(sdkModule.MiniAppRuntimeProvider, {
+      ...signingProps,
+      signing: { open },
+    }, createElement(SigningProbe)));
+    return signingSdk.signing.open();
+  }
+
+  const signature = "0x" + "Aa".repeat(65);
+  deepStrictEqual(
+    await requestSignature(async () => ({ status: "ready", signature, extra: "internal" })),
+    { status: "ready", signature },
+    "Successful signing must preserve the signature exactly and omit adapter-only data.",
+  );
+  for (const malformed of ["0x1234", signature + "ab", "0x" + "gg".repeat(65), [signature], undefined]) {
+    deepStrictEqual(
+      await requestSignature(async () => ({ status: "ready", signature: malformed })),
+      { status: "failed" },
+      "Signing must reject malformed or non-string signatures.",
+    );
+  }
+  deepStrictEqual(
+    await requestSignature(async () => { throw new Error("Signing adapter failure"); }),
+    { status: "failed" },
+    "Signing adapter exceptions must become failed results.",
+  );
+  for (const status of ["busy", "cancelled", "unavailable", "wrong-chain", "context-changed", "failed", "popup-blocked"]) {
+    deepStrictEqual(
+      await requestSignature(async () => ({ status, signature })),
+      { status },
+      `A ${status} result must omit the signature.`,
+    );
+  }
   function BinanceMarketProbe() {
     const sdk = sdkModule.useMiniAppSdk();
     for (const method of binanceMethods) {

@@ -67,8 +67,9 @@ export function MiniAppRuntimeProvider({ manifest, session, i18n, notify, runtim
           const result = await signing.open();
           if (!active()) return { status: "context-changed" };
           if (result.status === "ready") {
-            return /^0x[0-9a-f]{130}$/i.test(result.signature)
-              ? { status: "ready", signature: result.signature }
+            const { signature } = result;
+            return typeof signature === "string" && /^0x[0-9a-f]{130}$/i.test(signature)
+              ? { status: "ready", signature }
               : { status: "failed" };
           }
           return { status: result.status };
