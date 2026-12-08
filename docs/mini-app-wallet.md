@@ -32,9 +32,87 @@ This is illustrative ABI, not the Flap Portal ABI or a deployable factory. Use t
 }]
 ```
 
-A resolver is a reviewed view/pure function on its fixed root with a single address output. Returned targets must contain code; optional `codeHash` pins code for either roots or resolved targets. The runtime stores genuine handles privately, re-resolves before writes, simulates dynamic writes and checks again before forwarding. Addresses supplied by an external token API, copied handles and handle/address overrides do not authorize transactions. Dynamic targets cannot expose nested dynamic-bytes execution methods. Dynamic token approvals use a resolver policy with the exact approve signature, approved spender addresses and a bounded `maxApprovalWei` too. Critical ownership/provenance must also be enforced on-chain: an application-side check cannot make upgrades or mining atomic.
+A resolver is a reviewed view/pure function on its fixed root with a single address output. Returned targets must contain code; `codeHash` pins deployed bytecode for either roots or resolved targets. The runtime stores genuine handles privately, re-resolves before writes, simulates dynamic writes and checks again before forwarding. Addresses supplied by an external token API, copied handles and handle/address overrides do not authorize transactions. Dynamic token approvals use a resolver policy with the exact approve signature, approved spender addresses and a bounded `maxApprovalWei` too. Critical ownership and provenance must also be enforced on-chain.
+
+### Fixed-length inputs declared as `bytes`
+
+A standalone resolver can declare `writeConstraints` when a reviewed method takes an exact-length payload encoded as ABI `bytes`. Set `codeHash` on both the fixed root and resolved target. Each rule selects a single entry from the resolver's `allow` list by its four-byte function selector, and must list every top-level `bytes` parameter with its zero-based ABI input index and exact length in bytes. The lengths must be positive integers and sum to at most 4096 per method. An optional decimal `valueWei` sets the exact native value for a payable method within its existing `maxValueWei`.
+
+For example, use this rule for a method that stores a 12-byte tag. Generate the selector when authoring the manifest and put the resulting hex string in JSON.
+
+```ts
+import { toFunctionSelector } from "viem";
+
+const signature = "function storeTag(uint256 recordId, bytes tag)";
+const rule = {
+  selector: toFunctionSelector(signature),
+  fixedBytes: [{ index: 1, length: 12 }],
+};
+// Use signature in the resolver's allow list and rule in its writeConstraints.
+```
+
+The runtime checks constraints before simulation and again before wallet forwarding, using the genuine resolver handle and the reviewed ABI. Nested `bytes`, `bytes[]`, and prohibited execution or administrative methods remain blocked. Review how the contract interprets the payload and vet upgrade controls. A bytecode hash of a proxy does not pin its implementation. Length checks cover the payload size, so the contract must enforce its own payload semantics and authorization.
+
+Use this field after the template, Workbench, and host runtime support `sdkFeatures.resolvedWriteConstraints: 1` from the same coordinated release.
+
+## Presale quote approvals
+
+An independent app can declare `presaleApproval` on a fixed Factory in
+`walletContracts`. Set `policyId` to the host-issued policy ID,
+`launcherResolver` to a resolver on that same Factory, and `maxApprovalWei` to
+the maximum approved amount in the ERC20's smallest units. The Launcher
+resolver's write list must include `function contributeQuote(uint256 amount)`.
+The declaration requires a corresponding host policy for the chain and
+Factory. It does not authorize approval on its own.
+
+Use a genuine pool handle from `sdk.resolveContract` and call
+`sdk.approveQuote({ pool, amount })` with the required amount. The runtime
+resolves the ERC20 through the host, simulates the standard ERC20 approval, and
+checks the pool and wallet again before submission. Wait for a successful
+approval receipt before writing `contributeQuote` through the same handle.
+The runtime checks the current allowance for the connected account and the
+same Launcher before contributing. The raw transaction API does not accept
+dynamic spender approvals. Existing fixed spender approvals use their own
+`approvalSpenders` policy.
+
+Deploy a coordinated runtime and checker that advertise
+`sdkFeatures.presaleApproval = 1` and configure the reviewed host policy
+before using this field.
+
+## ERC-20 reads by token address
+
+Standalone Mini Apps use `useFlapSdk({ chainId })` to select the network for these queries. Users can enter any deployed ERC-20 address on that network. These queries work before a pool exists, without listing the token in the manifest.
+
+- `sdk.readErc20Metadata(token)` returns `{ name, symbol, decimals }`. Guests can call it. A missing name or symbol is returned as `null`.
+- `sdk.readErc20Metadata(token, { decimalsOnly: true })` reads only the precision and returns `{ decimals }`. Guests can use it to display both sides of a pool. A missing or invalid precision causes either metadata query to fail.
+- `sdk.readErc20Balance(token)` returns the connected wallet's token balance as a `bigint` in base units. The SDK reads the wallet address from the host. The query needs a connected wallet and uses the network selected by the SDK.
+
+These methods use the host's public client and the SDK's fixed ERC-20 ABI. They don't request a signature. Runtime support is advertised by `sdkFeatures.appErc20Read = 1`.
+
+## ERC-20 approval for a fixed Router
+
+An independent App can declare `erc20Approval` on a fixed wallet contract entry. The entry's address is the spender. Use a nonempty list of ERC-20 addresses or the single-item wildcard list `["*"]`. The wildcard covers tokens selected at runtime on the entry's chain and receives a separate Workbench review finding.
+
+```json
+{
+  "id": "memeswap-router",
+  "chainId": 56,
+  "address": "<deployed-router-address>",
+  "allow": ["function swapExactTokensForTokens(uint256 amountIn, uint256 amountOutMin, address[] path, address to, uint256 deadline) returns (uint256[] amounts)"],
+  "erc20Approval": {
+    "allowlist": ["*"],
+    "maxApprovalWei": "100000000000000000000"
+  }
+}
+```
+
+Use `sdk.readErc20Approval({ contractId: "memeswap-router", token })` to read the connected user's allowance and the selected token's decimals. Convert the sell quantity to base units, show the token, spender and exact quantity before confirmation, and call `sdk.approveErc20({ contractId: "memeswap-router", token, amount, account })` when allowance is insufficient. Wait for a successful receipt and check the updated allowance before submitting the Router swap. The SDK constructs and simulates the standard approve call, checks the cap, and confirms the host wallet is still on the selected chain and account before submitting. The cap is per call in the selected token's base units. A fixed cap may represent different quantities when tokens have different decimals.
+
+The Workbench preview publish makes the artifact available for review. Formal slug binding requires an allowlisted operator's signed approval for the exact release and manifest hashes. Other review findings retain their existing release checks. Workbench and the destination host require a matching published Runtime advertising `sdkFeatures.appErc20Approval = 1`. Existing fixed ERC-20 approvals continue to use their current SDK methods.
 
 ## Shared transaction flow
+
+`waitForTx(hash)` polls the original transaction hash through the public client selected for that operation. It queries immediately, then every 2 seconds after a pending or transient-error response, with an 8-second deadline per query and a 180-second total deadline. It returns the original success/reverted status; applications must check `status === "success"` before showing success or refreshing as successful. A timeout means the result is unknown: retain the hash and reconcile it before offering another transaction. Polling does not follow sped-up or cancelled replacement transactions; the original hash can time out. The public API and receipt fields remain compatible.
 
 ```tsx
 import { parseAbi } from "viem";

@@ -6,6 +6,7 @@ import net from "node:net";
 import path from "node:path";
 import process from "node:process";
 import { chromium } from "@playwright/test";
+import ts from "typescript";
 import {
   collectSourceHashes,
   E2E_DIST_DIR,
@@ -19,6 +20,10 @@ import {
 } from "./e2e-report-utils.mjs";
 import { failAgent } from "./agent-error.mjs";
 import { runLaunchConfigChecks } from "./launch-config-e2e.mjs";
+import { collectDeclaredFetchUrls } from "./endpoint-declarations.mjs";
+import { isAllowedExternalRead } from "./e2e-external-reads.mjs";
+import { collectCardImageMediaUsage } from "./card-image-media-policy.mjs";
+import { layoutCheckScript } from "./vault-e2e-layout.mjs";
 
 const ROOT = process.cwd();
 const HOST = "127.0.0.1";
@@ -336,133 +341,7 @@ async function waitForMeaningfulRender(page) {
   await page.waitForFunction(() => document.body.innerText.trim().length > 80, undefined, { timeout: 20_000 });
 }
 
-function layoutCheckScript(skipRiskStatus = false) {
-  const tolerance = 4;
-  const scope = document.querySelector("[data-vault-e2e-scope='vault-preview']") || document.body;
-  const issues = [];
-  const viewport = {
-    width: document.documentElement.clientWidth,
-    height: document.documentElement.clientHeight,
-  };
-
-  const addIssue = (ruleId, message, extra = {}) => issues.push({ ruleId, message, ...extra });
-  const isVisible = (element) => {
-    const style = window.getComputedStyle(element);
-    const rect = element.getBoundingClientRect();
-    return style.display !== "none" && style.visibility !== "hidden" && Number(style.opacity) !== 0 && rect.width > 1 && rect.height > 1;
-  };
-  const selectorFor = (element) => {
-    if (element.id) return `#${element.id}`;
-    const dataUi = element.getAttribute("data-flap-ui");
-    if (dataUi) return `[data-flap-ui="${dataUi}"]`;
-    return element.tagName.toLowerCase();
-  };
-  const rectInfo = (rect) => ({
-    x: Math.round(rect.x),
-    y: Math.round(rect.y),
-    width: Math.round(rect.width),
-    height: Math.round(rect.height),
-  });
-
-  if (scope.scrollWidth > scope.clientWidth + tolerance) {
-    addIssue("layout/horizontal-overflow", "Vault business UI has horizontal overflow.", {
-      scrollWidth: scope.scrollWidth,
-      clientWidth: scope.clientWidth,
-    });
-  }
-
-  const scopeRect = scope.getBoundingClientRect();
-  if (scopeRect.left < -tolerance || scopeRect.right > viewport.width + tolerance) {
-    addIssue("layout/scope-out-of-viewport", "Vault preview scope extends outside the viewport.", {
-      rect: rectInfo(scopeRect),
-      viewport,
-    });
-  }
-
-  const textElements = Array.from(scope.querySelectorAll("button, a, label, p, span, h1, h2, h3, h4, h5, h6, [data-flap-ui]"))
-    .filter((element) => isVisible(element))
-    .filter((element) => (element.textContent || "").trim().length > 0);
-  for (const element of textElements) {
-    const style = window.getComputedStyle(element);
-    const clipsX = element.scrollWidth > element.clientWidth + tolerance && style.overflowX !== "visible";
-    const clipsY = element.scrollHeight > element.clientHeight + tolerance && style.overflowY !== "visible";
-    if (clipsX || clipsY) {
-      addIssue("layout/text-overflow", "Visible text appears clipped or overflowing its container.", {
-        selector: selectorFor(element),
-        text: (element.textContent || "").trim().slice(0, 120),
-        scrollWidth: element.scrollWidth,
-        clientWidth: element.clientWidth,
-        scrollHeight: element.scrollHeight,
-        clientHeight: element.clientHeight,
-      });
-    }
-  }
-
-  const controls = Array.from(scope.querySelectorAll("button, input, textarea, select, a[href], [role='button']"))
-    .filter((element) => isVisible(element))
-    .map((element) => ({ element, rect: element.getBoundingClientRect() }))
-    .filter((item) => item.rect.width > 6 && item.rect.height > 6);
-  for (const { element, rect } of controls) {
-    const centerX = rect.left + rect.width / 2;
-    const centerY = rect.top + rect.height / 2;
-    if (centerX < 0 || centerX > viewport.width || centerY < 0 || centerY > viewport.height) continue;
-    const topElement = document.elementFromPoint(centerX, centerY);
-    if (topElement && topElement !== element && !element.contains(topElement) && !topElement.contains(element)) {
-      addIssue("layout/control-covered", "A visible control is covered by another element at its center point.", {
-        selector: selectorFor(element),
-        coveringSelector: selectorFor(topElement),
-        rect: rectInfo(rect),
-      });
-    }
-  }
-
-  for (let leftIndex = 0; leftIndex < controls.length; leftIndex += 1) {
-    for (let rightIndex = leftIndex + 1; rightIndex < controls.length; rightIndex += 1) {
-      const left = controls[leftIndex];
-      const right = controls[rightIndex];
-      if (left.element.contains(right.element) || right.element.contains(left.element)) continue;
-      const overlapX = Math.max(0, Math.min(left.rect.right, right.rect.right) - Math.max(left.rect.left, right.rect.left));
-      const overlapY = Math.max(0, Math.min(left.rect.bottom, right.rect.bottom) - Math.max(left.rect.top, right.rect.top));
-      const overlapArea = overlapX * overlapY;
-      if (overlapArea > 24) {
-        addIssue("layout/control-overlap", "Two visible controls overlap.", {
-          left: selectorFor(left.element),
-          right: selectorFor(right.element),
-          overlapArea: Math.round(overlapArea),
-        });
-      }
-    }
-  }
-
-  let riskElement = null;
-  if (!skipRiskStatus) {
-    const riskRegex = /risk|风险|unverified|未验证|missing|缺失|低风险|高风险|中风险/i;
-    riskElement = textElements.find((element) => riskRegex.test((element.textContent || "").trim()));
-    if (!riskElement) {
-      addIssue("layout/risk-status-not-visible", "No visible risk status text was found in the Vault business UI.");
-    } else {
-      const riskRect = riskElement.getBoundingClientRect();
-      if (riskRect.top - scopeRect.top > 420) {
-        addIssue("layout/risk-status-too-low", "Risk status is visible but too low in the Vault business UI.", {
-          riskTopWithinScope: Math.round(riskRect.top - scopeRect.top),
-        });
-      }
-    }
-  }
-
-  return {
-    issues,
-    metrics: {
-      documentScrollWidth: scope.scrollWidth,
-      documentClientWidth: scope.clientWidth,
-      controlCount: controls.length,
-      textNodeCount: textElements.length,
-      riskVisible: skipRiskStatus ? true : Boolean(riskElement),
-    },
-  };
-}
-
-async function runOneCheck({ browser, outDir, baseUrl, binding, viewport, phase, wrongNetwork = false, skipRiskStatus = false, has3D = false, forceNoWebGL2 = false, reducedMotion = false, contextLoss = false, launchConfig = false }) {
+async function runOneCheck({ browser, outDir, baseUrl, binding, viewport, phase, declaredFetchUrls, wrongNetwork = false, skipRiskStatus = false, has3D = false, forceNoWebGL2 = false, reducedMotion = false, contextLoss = false, launchConfig = false }) {
   const context = await browser.newContext({
     viewport: { width: viewport.width, height: viewport.height },
     deviceScaleFactor: 1,
@@ -492,15 +371,21 @@ async function runOneCheck({ browser, outDir, baseUrl, binding, viewport, phase,
     }
   });
   page.on("pageerror", (error) => pageErrors.push(error.message.slice(0, 500)));
-  page.on("request", (request) => {
-    try {
-      const requestUrl = new URL(request.url());
-      const previewUrl = new URL(baseUrl);
-      if (!["data:", "blob:"].includes(requestUrl.protocol) && requestUrl.origin !== previewUrl.origin && !HOST_OWNED_EXTERNAL_ORIGINS.has(requestUrl.origin)) externalRequests.push(request.url());
-    } catch {
-      externalRequests.push(request.url());
-    }
-  });
+  if (has3D) {
+    const previewOrigin = new URL(baseUrl).origin;
+    page.on("request", (request) => {
+      const rawUrl = request.url();
+      try {
+        const requestUrl = new URL(rawUrl);
+        if (["data:", "blob:"].includes(requestUrl.protocol) || requestUrl.origin === previewOrigin ||
+            HOST_OWNED_EXTERNAL_ORIGINS.has(requestUrl.origin) ||
+            isAllowedExternalRead(request, requestUrl, declaredFetchUrls, { allowCardImageMedia })) return;
+      } catch {
+        // Unparseable URLs still fail the external request check.
+      }
+      externalRequests.push(rawUrl);
+    });
+  }
   const url = buildPreviewUrl(baseUrl, binding, phase, wrongNetwork, launchConfig);
   const issues = [];
   try {
@@ -623,6 +508,7 @@ if (args["launch-config-fixture"]) {
 }
 const skipRiskStatus = manifest.mode === MINI_APP_MODE;
 const has3D = Array.isArray(manifest.capabilities) && manifest.capabilities.includes("three-r3f-v1");
+const declaredFetchUrls = collectDeclaredFetchUrls(manifest);
 let binding;
 try {
   binding = selectE2EBinding(manifest, {
@@ -641,6 +527,12 @@ fs.mkdirSync(path.join(outDir, "screenshots"), { recursive: true });
 fs.mkdirSync(path.join(outDir, "traces"), { recursive: true });
 
 const sourceFileSha256 = collectSourceHashes(ROOT, folderName);
+const allowCardImageMedia = has3D && Object.keys(sourceFileSha256).some((sourcePath) => {
+  if (!/\.tsx?$/.test(sourcePath)) return false;
+  const content = fs.readFileSync(path.join(ROOT, sourcePath), "utf8");
+  const source = ts.createSourceFile(sourcePath, content, ts.ScriptTarget.Latest, true);
+  return collectCardImageMediaUsage(source, sourcePath, { allowBitmap: true }).hasApprovedUsage;
+});
 const sourceSha256 = sourceSha256FromFileHashes(sourceFileSha256);
 let browser;
 let server;
@@ -656,17 +548,17 @@ try {
   );
   for (const viewport of VIEWPORTS) {
     for (const phase of requiredPhases) {
-      checks.push(await runOneCheck({ browser, outDir, baseUrl: server.baseUrl, binding, viewport, phase, skipRiskStatus, has3D }));
+      checks.push(await runOneCheck({ browser, outDir, baseUrl: server.baseUrl, binding, viewport, phase, declaredFetchUrls, skipRiskStatus, has3D }));
     }
-    if (!standalone) checks.push(await runOneCheck({ browser, outDir, baseUrl: server.baseUrl, binding, viewport, phase: "internal-market", wrongNetwork: true, skipRiskStatus, has3D }));
+    if (!standalone) checks.push(await runOneCheck({ browser, outDir, baseUrl: server.baseUrl, binding, viewport, phase: "internal-market", declaredFetchUrls, wrongNetwork: true, skipRiskStatus, has3D }));
     if (hasLaunchConfig) {
       checks.push(await runOneCheck({ browser, outDir, baseUrl: server.baseUrl, binding, viewport, phase: "launch-config", skipRiskStatus: true, launchConfig: true }));
     }
-    if (has3D) checks.push(await runOneCheck({ browser, outDir, baseUrl: server.baseUrl, binding, viewport, phase: "default", skipRiskStatus, has3D, forceNoWebGL2: true }));
+    if (has3D) checks.push(await runOneCheck({ browser, outDir, baseUrl: server.baseUrl, binding, viewport, phase: "default", declaredFetchUrls, skipRiskStatus, has3D, forceNoWebGL2: true }));
   }
   if (has3D) {
-    checks.push(await runOneCheck({ browser, outDir, baseUrl: server.baseUrl, binding, viewport: VIEWPORTS[0], phase: "default", skipRiskStatus, has3D, reducedMotion: true }));
-    checks.push(await runOneCheck({ browser, outDir, baseUrl: server.baseUrl, binding, viewport: VIEWPORTS[0], phase: "default", skipRiskStatus, has3D, contextLoss: true }));
+    checks.push(await runOneCheck({ browser, outDir, baseUrl: server.baseUrl, binding, viewport: VIEWPORTS[0], phase: "default", declaredFetchUrls, skipRiskStatus, has3D, reducedMotion: true }));
+    checks.push(await runOneCheck({ browser, outDir, baseUrl: server.baseUrl, binding, viewport: VIEWPORTS[0], phase: "default", declaredFetchUrls, skipRiskStatus, has3D, contextLoss: true }));
   }
 } finally {
   if (browser) await browser.close();

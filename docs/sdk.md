@@ -2,7 +2,7 @@
 
 New development supports **Vault UI and Mini App v2**. Mini App v1 is deprecated for new development; its existing SDK/context APIs remain compatible for maintenance. See [v1 compatibility](mini-app-v1.md).
 
-Start with [Vault UI / Mini App v2 and code reuse](development.md) ([中文](development.zh-CN.md)). Vault UI and token-bound v1 use `useFlapSdk()` with host Token/Vault context; independent v2 uses `useFlapSdk({ chainId })` in published `0.1.39-next.0` on npm `next`. Both consume the same SDK. See [the v2 wallet API](mini-app-wallet.md) for exact permissions and methods; bound-only APIs in this reference are not implicit v2 context. Stable `latest` remains `0.1.37` and does not include the standalone v2 shared-wallet API. See [release identity](mini-app-v2-quickstart.md) for the published runtime commit and template update rules.
+Start with [Vault UI / Mini App v2 and code reuse](development.md) ([中文](development.zh-CN.md)). Vault UI and token-bound v1 use `useFlapSdk()` with host Token/Vault context; independent v2 uses `useFlapSdk({ chainId })` in published stable `@flapsdk/vault-runtime@0.1.42`. Both models share the official main/latest SDK. See [the v2 wallet API](mini-app-wallet.md) for exact permissions and methods; bound-only APIs in this reference are not implicit v2 context. See [release identity](main-migration.md) for the published runtime commit and template update rules.
 
 The component should depend on the SDK contract, not on private `flap.sh` internals.
 
@@ -32,6 +32,10 @@ sdk.writeContract(request)
 sdk.waitForTx(hash)
 sdk.readOracle<T>(oracleId, params)
 sdk.readFsi<T>(relativePath, params)
+sdk.readBinanceTokenDynamicInfo({ chainId, contractAddress }, options?)
+sdk.searchBinanceTokens({ keyword, chainIds?, orderBy? }, options?)
+sdk.readBinanceTokenMetadata({ chainId, contractAddress }, options?)
+sdk.readBinanceTokenKlines({ chainId, contractAddress, interval, limit?, startTime?, endTime? }, options?)
 sdk.readIpfsText(cid, path?)
 sdk.uploadText(text, options?)
 sdk.uploadImage(file, options?)
@@ -83,7 +87,7 @@ await sdk.simulateContract(request);
 const hash = await sdk.writeContract(request);
 ```
 
-Explicit write overrides are opt-in and guarded by the runtime. `gasPrice` must be positive and no more than two times the current network suggestion; `gas`, when supplied, must be positive and no more than 5,000,000. A component should normally omit `gas` so the wallet can estimate it. These fields describe transaction execution; they do not replace the native `value` required by a contract for VRF or other protocol fees.
+Explicit write overrides are opt-in and guarded by the runtime. `gasPrice` must be positive and no more than two times the current network suggestion. If supplied, `gas` must be positive and no more than 15,000,000 on BNB Smart Chain mainnet and testnet (chain IDs 56 and 97), or 5,000,000 on other chains. A component should normally omit `gas` so the wallet can estimate it. These fields describe transaction execution; they do not replace the native `value` required by a contract for VRF or other protocol fees.
 
 ABI methods with multiple return values are tuple arrays at runtime. Even if the ABI names the outputs, `returns (uint256 currentPool, uint256 totalReceived)` should be read as `readonly [currentPool: bigint, totalReceived: bigint]`, then mapped into object-shaped UI state if that is easier to render. Do not type a multi-output `sdk.readContract` call as an object interface. A single returned Solidity `tuple` / struct output declared as one ABI output with `components` may still be read as an object.
 
@@ -422,10 +426,16 @@ Reviewed Vault-derived write modules use factory-scoped [resolvedContracts](reso
 
 ## FSI queries
 
-The platform query allowlist contains `https://fsi.taxed.fun/fsi/v1` and the legacy `https://bsc-debug.butterfly.army/fsi/v1` (each exact HTTPS origin and `/fsi/v1` or its child paths). Declare the root prefix you intend to use in `manifest.endpoints`, as a string or array, for human review. `sdk.readFsi(relativePath, params)` uses the declared host; declaring only the legacy prefix preserves legacy routing, while declaring both prefixes selects `https://fsi.taxed.fun/fsi/v1` regardless of array order. It does not fall back to the other host when a request fails. Every direct FSI `fetch` (static or templated) must declare literal `method: "GET"`, `credentials: "omit"`, `redirect: "error"` and `referrerPolicy: "no-referrer"` options without spreads or overrides; optional `cache: "no-store"` is allowed. Fixed-path templates may interpolate only query values wrapped in the global `encodeURIComponent(value)` after a literal `?`. Use `sdk.readFsi(relativePath, params)` for dynamic paths and parameter objects. Raw and encoded dot segments and encoded separators are rejected before URL normalization. Other origins and paths retain the static-fetch policy unless covered by the separate taxed.fun subdomain exception below. This FSI exception does not authorize images, navigation, frames, `/fsi/versions`, or emitter-specific manifest fields. Review output retains dynamic path/query expressions.
+The platform query allowlist contains `https://fsi.taxed.fun/fsi/v1`, the legacy mainnet `https://bsc-debug.butterfly.army/fsi/v1`, and BSC Testnet `https://bsc-testnet-debug.butterfly.army/fsi/v1` (each exact HTTPS origin and `/fsi/v1` or its child paths). Declare the root prefix you intend to use in `manifest.endpoints`, as a string or array, for human review. `sdk.readFsi(relativePath, params)` uses the declared host. If multiple FSI roots are declared, selection follows `fsi.taxed.fun`, then `bsc-debug.butterfly.army`, then `bsc-testnet-debug.butterfly.army`, regardless of array order. Selection does not depend on `chainId`; testnet packages should declare only the testnet FSI root. Failed requests never fall back to another host. Every direct FSI `fetch` (static or templated) must declare literal `method: "GET"`, `credentials: "omit"`, `redirect: "error"` and `referrerPolicy: "no-referrer"` options without spreads or overrides; optional `cache: "no-store"` is allowed. Fixed-path templates may interpolate only query values wrapped in the global `encodeURIComponent(value)` after a literal `?`. Use `sdk.readFsi(relativePath, params)` for dynamic paths and parameter objects. Raw and encoded dot segments and encoded separators are rejected before URL normalization. Other origins and paths retain the static-fetch policy unless covered by the separate taxed.fun subdomain exception below. This FSI exception does not authorize images, navigation, frames, `/fsi/versions`, or emitter-specific manifest fields. Review output retains dynamic path/query expressions.
 
 ```json
 { "endpoints": "https://fsi.taxed.fun/fsi/v1" }
+```
+
+For a BSC Testnet package, declare only the testnet root instead:
+
+```json
+{ "endpoints": ["https://bsc-testnet-debug.butterfly.army/fsi/v1"] }
 ```
 
 The declaration must be the root `/fsi/v1` URL (an optional trailing slash is accepted), without query parameters. A domain-only URL or a specific child endpoint does not satisfy the declaration requirement. Existing non-FSI endpoint declarations may remain in the same array. Review output records the prefix selected by the SDK, including its dynamic path and query expressions.
@@ -456,6 +466,53 @@ Every raw FSI fetch, including a static URL, must use that literal options objec
 For dynamic emitter addresses, use `sdk.readFsi`; raw dynamic fetch paths remain blocked. Both paths require GET, omitted credentials/referrer and rejected redirects. `sdk.readFsi` also reports non-success HTTP responses as errors. Raw and encoded dot segments, encoded separators/double encoding and control characters are rejected before URL normalization, even when normalization would stay within the FSI prefix. Query values may contain these characters because they are encoded separately. FSI is an off-chain display cache; funds and settlement decisions must read on-chain state. The current allowlisted deployment determines the chain; a different chain or domain needs a separately reviewed platform allowlist change.
 
 `sdk.readFsi` is available from `@flapsdk/vault-runtime@0.1.36`; `0.1.35` hosts do not implement it. Support for `https://fsi.taxed.fun/fsi/v1` is available in published `0.1.39`; historical `0.1.38` supports only the legacy prefix. See [the release guide](releases/0.1.39.md). Upgrade Workbench's checker and both Workbench and Flap host runtimes to a release containing this endpoint policy before accepting components that declare the new prefix. Feature-branch verification uses a private canary package and does not alter consumer dependency pins.
+
+BSC Testnet FSI support is published in `0.1.42`, source `686934578ec40aec418484e7c1dac1f6782d598e`; historical `0.1.41` does not include it. See the [verified release record](releases/0.1.42.md). Consumer rollout remains pending: before accepting testnet packages, upgrade the Workbench and Flap host runtime pins, and synchronize/deploy the Workbench FSI checker and its validation-contract hashes. Source authors then regenerate check/E2E/package proofs with the published identity. Feature-branch canary verification does not replace these rollout steps. Real service responses and browser CORS remain unverified.
+
+## Binance token market data
+
+Use `useFlapSdk()` in Vault UI and `useMiniAppSdk()` in standalone Mini Apps. Standalone Mini Apps can also use the chain SDK from `useFlapSdk({ chainId })`. Declare each endpoint you call as its exact query-free URL in `manifest.endpoints`. Use a string for one endpoint or an array for multiple endpoints.
+
+| SDK method | Parameters | Data |
+| --- | --- | --- |
+| `readBinanceTokenDynamicInfo` | `chainId`, `contractAddress` | Current price, volume, and other market fields |
+| `searchBinanceTokens` | `keyword`. Optional `chainIds`, `orderBy` | Token matches by name, symbol, or contract address |
+| `readBinanceTokenMetadata` | `chainId`, `contractAddress` | Token identity, precision, icon, and project links |
+| `readBinanceTokenKlines` | `chainId`, `contractAddress`, `interval`. Optional `limit`, `startTime`, `endTime` | Candlesticks and display precision |
+
+These are the four manifest URLs, in the same order as the SDK methods above.
+
+```json
+{
+  "endpoints": [
+    "https://web3.binance.com/bapi/defi/v4/public/wallet-direct/buw/wallet/market/token/dynamic/info",
+    "https://web3.binance.com/bapi/defi/v5/public/wallet-direct/buw/wallet/market/token/search/ai",
+    "https://web3.binance.com/bapi/defi/v1/public/wallet-direct/buw/wallet/dex/market/token/meta/info/ai",
+    "https://web3.binance.com/bapi/defi/v1/public/wallet-direct/buw/wallet/dex/market/token/kline/ai"
+  ]
+}
+```
+
+```ts
+const [match] = await sdk.searchBinanceTokens({ keyword: "USDT", chainIds: [56] });
+
+if (match?.chainId && match.contractAddress) {
+  const token = { chainId: match.chainId, contractAddress: match.contractAddress };
+  const info = await sdk.readBinanceTokenDynamicInfo(token);
+  const metadata = await sdk.readBinanceTokenMetadata(token);
+  const candles = await sdk.readBinanceTokenKlines({ ...token, interval: "1h", limit: 48 });
+}
+```
+
+The token readers accept positive integer chain IDs as numbers or decimal strings. The search filter accepts comma-separated chain IDs or an array of chain IDs. Search results include tokens with positive integer chain IDs. Binance determines coverage for each chain and token.
+
+K-line intervals are `1m`, `5m`, `15m`, `1h`, `4h`, `12h`, and `1d`. `limit` is 1–300, and the optional timestamps use milliseconds. The returned `klineInfos` rows preserve Binance's order and price strings. The row starts with an open timestamp, followed by open, high, low, and close prices, an upstream field, and the close timestamp. [Binance token query parameters](https://github.com/binance/binance-skills-hub/blob/main/skills/binance-web3/query-token-info/references/cli.md) · [Binance K-line format](https://github.com/binance/binance-skills-hub/blob/main/skills/binance-web3/binance-tokenized-securities-info/SKILL.md#api-6-token-k-line)
+
+The readers preserve Binance's `data` shape, support an optional second argument `{ signal }`, and reject unsuccessful HTTP or Binance responses. Call each SDK method directly with its query so review records the arguments and source location for every call. Bracket calls are also reviewed when the method name resolves to a static string, such as a local `const`. Use `BinanceImage` for token icons from the approved image host.
+
+Direct `fetch` also supports the four fixed URLs. Use each operation's documented query keys at most once and wrap each dynamic value in the global `encodeURIComponent(value)`. Use literal `method: "GET"`, `credentials: "omit"`, `redirect: "error"`, and `referrerPolicy: "no-referrer"` options. `cache: "no-store"` is optional. The SDK and native calls appear in endpoint review.
+
+The dynamic reader requires `sdkFeatures.binanceTokenDynamicInfo === 1`. The search, metadata, and K-line readers require `sdkFeatures.binanceTokenMarketData === 1`. Deploy a compatible SDK to the destination host and Workbench and synchronize the checker before accepting source packages that use the new SDK methods.
 
 ## Controlled dynamic IPFS content
 

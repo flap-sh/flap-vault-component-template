@@ -15,3 +15,16 @@ Workbench 完整展示声明并强制进入人工审核；声明本身不是批�
 生产默认严格限制原始地址写入。模板及 Workbench 预览用 warn 模式提示旧动态地址路径，检查器输出迁移警告；发布前需改为 handle。旧 SDK 会拒绝加载声明了通用能力的 UI。Provider 仅从 host 入口导出，组件不可导入。`0.1.36` 已引入这个经审核的 execute 例外，`0.1.35` 不支持；接收此类 UI 前须同步两个宿主的兼容正式依赖版本。`0.1.37` IPFS 发版保持这一范围。后续运行时修改仍先用同一份私有 canary 验证两个宿主。无需新增 manifest 字段，schema、源包格式及 runtime contract 版本不变。
 
 自动测试覆盖规则、handle、状态变化、检查器及真实 React Provider 接线（链客户端为模拟）。真实项目还需针对实际部署补 fork 验证；当前不批准任何 NULL 部署，也不修改 NULL 合约。
+
+## TAPEX Next v1.3 接入
+
+沿用 `vault-assembly-v1`。在 `VaultABI.ts` 和 `allow` 中填入实际部署版本的 ABI，并用原始 handle 模拟和写入。v1.3 的九项写入均传零原生币。两种批领的 selector 沿用原值，v1.3 返回元组末尾依次增加 `minerBurnAmounts`、`minerPayoutWads`、`totalMinerBurn`。每个 selector 声明一套返回 ABI，旧产物继续使用旧版本。完整方法签名见[英文说明](resolved-contracts.md#tapex-next-v13)。
+
+- 从 `@/src/sdk` 导入 `encodeVaultAssemblyFarmCode`，传入正好 8 个 UTF-8 字节的公开矿场编号。返回的 `code` 用于 `bytes8` 参数，`id` 用于数字型矿场 ID，包括 `claimRewards` 的矿场列表。加入矿场前，检查矿机归当前钱包所有、已验证且未挂牌，并展示一小时锁定时间和矿场当前等级的场主抽成（F009）。
+- `claimMany` 的矿机列表和 `claimRewards` 的矿机、质押、矿场列表分别最多传 20 项。`claimRewards` 的 `account` 必须是当前连接钱包。有领取衰减时，签名前用 `previewClaimRewards` 的 `nextPayout` 和 `nextBurn` 展示预计到账和销毁数量，并提示领取后续到账比例会降低，扣减部分会销毁。确认后可用 `RewardsClaimed` 或 `MinerBatchClaimed` 事件显示实际结果。若使用签名前的数据，标明是预计值。
+- `checkpoint` 的 `maxSteps` 范围为 1–200，`checkpointFarmStats` 为 1–100。将已部署合约的 `CheckpointRequired` 错误 ABI 加入 SDK 请求。SDK 保留自定义错误 ABI 供解码，并按已审核的函数 ABI 发起调用。遇到 `CheckpointRequired` 时先让用户确认推进结算，收到成功回执后读取实际 `asOf` 和结算状态。若更新后的 `complete=false`，展示已推进的部分进度。重新读取预览并按需更新价格证明，随后提供重试入口。
+- `clearExpiredTapeout` 无调用者权限限制，过期条件由合约校验。页面从当前钱包的组装流程清理承诺时，将该钱包作为 `designer`。
+- 质押和销毁用同一份 `proof` 调用 `previewParticipation` 和提交交易。按用户接受的滑点从预览结果计算 `minPower`，签名前展示项目币扣款和预计新增基础算力。提示本金锁到期，解锁时间向上取整到整点。销毁会将币转入 `DEAD`，确认后无法撤回。`amount` 和 `minPower` 必须为正数，`amount` 按项目币最小单位填写，分别是质押第 3 参和销毁第 2 参。额度不足时，仅向已审核的 Runtime 申请本次操作所需的额度，授权成功后重新读取额度。
+- 币本位的 `proof` 使用 `0x`。U 本位算力使用入场价（F023）。确认授权后再获取价格证明，超过 40 秒时重新获取。刷新改变用户确认条件时，重新展示供用户确认。SDK 在签名前调用已审核合约进行模拟，价格证明由合约验证。收到成功回执后再刷新相关状态和余额。
+
+模板检查器、Workbench 检查器和宿主 SDK 须同步到兼容版本。用实际 v1.3 源包重建，对新产物的 manifest 和组件摘要、部署绑定、合约和实现代码重新审核。SDK 测试覆盖写入规则，页面预览、价格证明和实际余额仍需结合 TAPEX v1.3 的源包和部署验证。

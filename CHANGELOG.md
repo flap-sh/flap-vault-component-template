@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.1.46 — Reviewed Vault actions on BNB Chain
+
+- Support the reviewed assembly, miner verification, token approval, farm management, staking, fuel and claim methods in one Factory binding on BNB Smart Chain and BNB Testnet.
+- Share exact ABI and per-method write checks with standalone Mini Apps. Vault writes stay scoped to the current project. Token approvals are limited to the current Runtime and the host-approved amount.
+- Keep commit and reveal required for the assembly profile and preserve existing declarations. The reserved profile accepts up to 17 reviewed methods. Receiving hosts and Workbench need the matching runtime and checker. Each chain needs an independent host approval. See [Vault assembly](docs/resolved-contracts.md#host-approved-vault-assembly).
+
+## 0.1.45 — Host-approved Vault assembly
+
+- Add an opt-in Vault assembly profile for BNB Chain. Each host approval applies to one chain, artifact and contract configuration. The SDK resolves the Runtime through the current tax Vault's `businessVault()` and verifies the Runtime's link back to that Vault.
+- Restrict the profile to `commitTapeout` and `revealTapeout`. Check the approved Beacon implementations and enforce the exact reveal payload length and value before wallet submission.
+- The initial rollout is limited to BNB Testnet. Receiving hosts and Workbench must use the matching runtime and checker. See [Vault assembly](docs/resolved-contracts.md#host-approved-vault-assembly).
+
+## 0.1.44 — ERC20 quote approvals for standalone presales
+
+- Add `sdk.approveQuote({ pool, amount })` for reviewed standalone Mini Apps. The runtime approves the ERC20 quote token for the verified Launcher and checks the allowance before a direct `contributeQuote(uint256)` call.
+- Apply presale checks to the Factory that declares the policy so independently approved contracts on the same chain can keep their existing contribution flow.
+- Receiving hosts must configure a matching presale approval policy. Workbench must verify source packages against the matching published runtime.
+
+## 0.1.43 — Standalone write constraints and BNB Chain gas overrides
+
+- Allow standalone Mini Apps to declare exact byte lengths for reviewed resolved-contract writes. The runtime checks the declared selector, payload lengths, code hashes and any exact native value before simulation and submission.
+- Raise the SDK gas override limit to 15,000,000 on BNB Chain mainnet and testnet.
+
+## 0.1.42 — BSC Testnet FSI queries (published 2026-11-10)
+
+- Add the exact `https://bsc-testnet-debug.butterfly.army/fsi/v1` query prefix to the SDK and template checker. Retain the existing mainnet selection order, safe GET options, path checks, manifest review and no-fallback behavior.
+- FSI routing follows declared roots, not `chainId`; testnet packages should declare only the testnet root. No SDK signature, manifest schema or runtime-contract version changes.
+- Published and verified on npm `latest` after [PR #49](https://github.com/flap-sh/flap-vault-component-template/pull/49) merged, from official source `686934578ec40aec418484e7c1dac1f6782d598e`. The public 544,455-byte archive matches the verified release package. Consumer runtime upgrades, Workbench checker/provenance synchronization and deployment remain pending. See the [verified release record](docs/releases/0.1.42.md) and [SDK FSI queries](docs/sdk.md#fsi-queries).
+
 ## 0.1.40 — Mini App routing and taxed.fun queries
 
 - Combine host-owned standalone Mini App subroutes with the controlled taxed.fun subdomain query policy.

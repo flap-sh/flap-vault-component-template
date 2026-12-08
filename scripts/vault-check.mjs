@@ -1,9 +1,13 @@
 #!/usr/bin/env node
 import { checkResolvedContractDeclarations, checkResolvedContractSource, collectResolvedContractReview, collectResolvedHandles } from "./resolved-contract-policy.mjs";
 import { dynamicFsiQueryPrefix, collectFsiReadIssues, fsiFetchSafetyIssue, isFsiFetchTarget } from "./fsi-endpoint-policy.mjs";
+import { binanceFetchSafetyIssue, collectBinanceReadIssues, dynamicBinanceQueryPrefix, isBinanceFetchTarget } from "./binance-endpoint-policy.mjs";
+import { collectDeclaredFetchUrls, isDeclaredUrl, normalizeManifestEndpoints, parseUrl } from "./endpoint-declarations.mjs";
 import { dynamicTaxedQueryPrefix, taxedFetchSafetyIssue, isTaxedFetchTarget, queryFreeDeclarations, collectQueryEncoderMutationIssues } from "./taxed-endpoint-policy.mjs";
 import { collectIpfsContentIssues } from "./ipfs-content-policy.mjs";
 import { collectMiniAppRoutingIssues } from "./mini-app-routing-policy.mjs";
+import { collectCardImageMediaUsage } from "./card-image-media-policy.mjs";
+import { collectCopyTextSourceRanges, collectDataPropertySchemeOffsets, collectReviewedAgentInstructionRanges, isCopyTextDataProperty, isReviewedAgentRpcUrl } from "./copy-text-source-policy.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
@@ -169,7 +173,7 @@ const RISK_STATUS_DISPLAY_RE = /<(?:StatusBadge|DetailTile|Metric|DataRow|InfoRo
 const RISK_STATUS_TOP_OFFSET_LIMIT = 1400;
 const RISK_STATUS_MAX_BUSINESS_ROWS_BEFORE = 2;
 const RISK_STATUS_PRECEDING_BUSINESS_ROW_RE = /<(?:StatusBadge|DetailTile|Metric|DataRow|InfoRow|TxButton)\b/g;
-const RISK_STATUS_PRECEDING_LARGE_VISUAL_RE = /<(?:img|video|canvas)\b|<(?:VideoSessionPlayer|BinanceImage|ReviewedFrame|IpfsImage|IpfsBackground|NftMetadataImage)\b|<[A-Z][A-Za-z0-9]*(?:Preview|Hero|Banner|Showcase|Media|Visual|Artwork|Illustration|Gallery)\b/;
+const RISK_STATUS_PRECEDING_LARGE_VISUAL_RE = /<(?:img|video|canvas)\b|<(?:VideoSessionPlayer|BinanceImage|CardImage|ReviewedFrame|IpfsImage|IpfsBackground|NftMetadataImage)\b|<[A-Z][A-Za-z0-9]*(?:Preview|Hero|Banner|Showcase|Media|Visual|Artwork|Illustration|Gallery)\b/;
 const VISUAL_REFERENCE_EXAMPLE_FOLDERS = new Set([
   "example",
   "dex-listed-example",
@@ -278,7 +282,8 @@ const FIX_HINTS = {
   "endpoint-policy/no-credentials": "Remove username/password credentials from endpoint URLs. Workbench endpoint declarations must be bearerless HTTPS URLs.",
   "endpoint-policy/undeclared-url": "Remove the URL. manifest.endpoints authorizes only direct static HTTPS fetch(...) targets; use approved runtime media, ExternalLink, or a reviewed externalFrame for other URL uses.",
   "endpoint-policy/relative-endpoint": "Do not call host-relative endpoints from Vault source. Use SDK/on-chain reads or declare an approved https endpoint.",
-  "endpoint-policy/direct-fetch": "Use sdk.readFsi for FSI requests, or a fixed FSI/taxed.fun subdomain fetch URL with encoded query values and literal GET/omit/error/no-referrer options. Other fetch targets must be static absolute HTTPS URLs declared in manifest.endpoints without credentials.",
+  "endpoint-policy/direct-fetch": "Use sdk.readFsi for FSI or the corresponding Binance token market SDK method. Direct fetch supports encoded query values with literal GET/omit/error/no-referrer options on reviewed FSI, taxed.fun and Binance endpoints. Other fetch targets must be static absolute HTTPS URLs declared in manifest.endpoints without credentials.",
+  "endpoint-policy/binance-declaration-required": "Add the exact query-free Binance token market endpoint to manifest.endpoints for review.",
   "manual-review/external-endpoint": "Prefer removing the endpoint. If it is unavoidable, keep the declaration for Flap review.",
   "manual-review/external-contract": "Fixed extra contract targets are review candidates only. Confirm the address, role, write/approval/value exposure, and deployment provenance before publish.",
   "manual-review/external-link": "ExternalLink third-party destinations are not blocking, but each one is listed for Flap human review before publish. Keep the destination on a trusted host and expect the reviewer to inspect it.",
@@ -333,6 +338,8 @@ const FIX_HINTS = {
   "media-policy/invalid-ipfs-image-path": "Use a safe relative IPFS path. Dynamic paths under static image CIDs require a static validationPath sample. Dynamic CID/path pairs are runtime-validated.",
   "media-policy/invalid-nft-metadata-image": "Use NftMetadataImage only with tokenId and alt plus safe image presentation props. It consumes the shared SDK context internally; do not pass sdk, ABI, nftAddress, tokenURI, endpoint, src, imageUrl, cid, path, or spread props.",
   "media-policy/invalid-binance-image": "Import BinanceImage from @/src/ui and pass src plus localized alt without spread props, srcSet, referrerPolicy, loading, or decoding overrides. Static URLs must use HTTPS on the exact bin.bnbstatic.com host; any pathname is allowed.",
+  "media-policy/invalid-card-image": "Use a named CardImage import from @/src/ui with explicit src and localized alt. Use a URL from the approved image directory.",
+  "media-policy/invalid-card-bitmap": "Use a named useCardImageBitmap import from @/src/ui with one approved card image URL in a three-r3f-v1 artifact.",
   "security/hardcoded-address": "Use context.vaultAddress, context.tokenAddress, context.factoryAddress, or declare intentional fixed external contract targets under match.bindings[].externalContracts.",
   "navigation-policy/unapproved-external-navigation": "Do not navigate users to arbitrary external sites with raw links. Keep component-owned links on the current chain explorer or an approved external-link host, and wrap any other third-party link in the ExternalLink component from @/src/ui, which shows a risk confirmation before opening the destination.",
   "navigation-policy/invalid-external-link": "Use ExternalLink for third-party user navigation. Dynamic ExternalLink destinations are allowed; the runtime component opens only absolute HTTPS URLs without credentials.",
@@ -483,27 +490,10 @@ function lineForIndex(content, index) {
   return content.slice(0, index).split("\n").length;
 }
 
-function normalizeManifestEndpoints(endpoints) {
-  if (endpoints === undefined) return [];
-  if (typeof endpoints === "string") return [endpoints];
-  if (Array.isArray(endpoints)) return endpoints;
-  return null;
-}
-
 function normalizeManifestExternalFrames(externalFrames) {
   if (externalFrames === undefined) return [];
   if (Array.isArray(externalFrames)) return externalFrames;
   return null;
-}
-
-function collectDeclaredFetchUrls(manifest) {
-  const urls = new Set();
-  const normalized = normalizeManifestEndpoints(manifest.endpoints);
-  if (!normalized) return urls;
-  for (const endpoint of normalized) {
-    if (typeof endpoint === "string") urls.add(endpoint);
-  }
-  return urls;
 }
 
 function collectDeclaredFrames(manifest) {
@@ -524,49 +514,10 @@ function collectDeclaredFrames(manifest) {
   return frames;
 }
 
-function parseUrl(value) {
-  try {
-    return new URL(value);
-  } catch {
-    return null;
-  }
-}
-
 function queryParamsForUrl(url) {
   const parsed = parseUrl(url);
   if (!parsed) return {};
   return Object.fromEntries(parsed.searchParams.entries());
-}
-
-function hrefWithoutHash(url) {
-  const next = new URL(url.href);
-  next.hash = "";
-  return next.href;
-}
-
-function isSamePathOrChild(candidatePath, declaredPath) {
-  if (candidatePath === declaredPath) return true;
-  const basePath = declaredPath.endsWith("/") ? declaredPath : `${declaredPath}/`;
-  return candidatePath.startsWith(basePath);
-}
-
-function isDeclaredUrl(url, declaredUrls) {
-  const candidate = parseUrl(url);
-  if (!candidate) return false;
-  if (candidate.username || candidate.password) return false;
-
-  for (const declared of declaredUrls) {
-    const allowed = parseUrl(declared);
-    if (!allowed) continue;
-    if (allowed.username || allowed.password) continue;
-    if (candidate.origin !== allowed.origin) continue;
-    if (allowed.search) {
-      if (hrefWithoutHash(candidate) === hrefWithoutHash(allowed)) return true;
-      continue;
-    }
-    if (isSamePathOrChild(candidate.pathname, allowed.pathname)) return true;
-  }
-  return false;
 }
 
 function normalizeFrameSrc(value) {
@@ -717,7 +668,7 @@ function lastReturnIndexBefore(content, index) {
   return lastIndex;
 }
 
-function hasProminentRiskStatusPlacement(content) {
+function hasProminentRiskStatusPlacement(content, imageTagStarts) {
   const displayRegex = new RegExp(RISK_STATUS_DISPLAY_RE.source, "g");
   for (const match of content.matchAll(displayRegex)) {
     const index = match.index ?? 0;
@@ -725,7 +676,8 @@ function hasProminentRiskStatusPlacement(content) {
     if (returnIndex < 0 || index - returnIndex > RISK_STATUS_TOP_OFFSET_LIMIT) continue;
 
     const leadingSegment = content.slice(returnIndex, index);
-    if (RISK_STATUS_PRECEDING_LARGE_VISUAL_RE.test(leadingSegment)) continue;
+    if (RISK_STATUS_PRECEDING_LARGE_VISUAL_RE.test(leadingSegment) ||
+        imageTagStarts.some(start => start >= returnIndex && start < index)) continue;
 
     const precedingBusinessRows = [...leadingSegment.matchAll(RISK_STATUS_PRECEDING_BUSINESS_ROW_RE)].length;
     if (precedingBusinessRows <= RISK_STATUS_MAX_BUSINESS_ROWS_BEFORE) return true;
@@ -1161,9 +1113,18 @@ function hardcodedCopyExcerpt(value) {
   return `${compact.slice(0, 77)}...`;
 }
 
-function collectHardcodedVisibleCopyIssues(content, file) {
+function collectHardcodedVisibleCopyIssues(scanContent, file, copyTextRanges) {
   const issues = [];
-  const scanContent = stripCommentsForScanning(content);
+  if (copyTextRanges.length) {
+    let cursor = 0;
+    const segments = [];
+    for (const [start, end] of copyTextRanges) {
+      segments.push(scanContent.slice(cursor, start), blankPreservingNewlines(scanContent.slice(start, end)));
+      cursor = end;
+    }
+    segments.push(scanContent.slice(cursor));
+    scanContent = segments.join("");
+  }
   const stringLiteralRegex = /(["'`])((?:\\.|(?!\1)[\s\S])*?)\1/g;
   for (const match of scanContent.matchAll(stringLiteralRegex)) {
     const value = match[2] ?? "";
@@ -1511,10 +1472,11 @@ function collectBinanceImageUsageAnalysis(content, file) {
   return { issues, allowedUrlRanges };
 }
 
-function collectDirectFetchUsages(content, file, declaredFetchUrls) {
+function collectDirectFetchUsages(content, file, declaredFetchUrls, declaredEndpoints) {
   const usages = [];
   const sourceFile = createTsSourceFile(file, content);
   const bindings = collectLexicalBindings(sourceFile);
+  const isGlobalEncoder = (encoder) => !hasVisibleLexicalBinding(encoder, sourceFile, bindings);
   const visit = (node) => {
     if (ts.isCallExpression(node)) {
       const callee = unwrapTsExpression(node.expression);
@@ -1522,14 +1484,18 @@ function collectDirectFetchUsages(content, file, declaredFetchUrls) {
         const isGlobalFetch = !hasVisibleLexicalBinding(callee, sourceFile, bindings);
         const target = node.arguments[0] ?? null;
         const dynamicQueryPrefix = dynamicFsiQueryPrefix(target, ts, queryFreeDeclarations(declaredFetchUrls), isDeclaredUrl)
-          ?? dynamicTaxedQueryPrefix(target, ts, declaredFetchUrls, isDeclaredUrl);
+          ?? dynamicTaxedQueryPrefix(target, ts, declaredFetchUrls, isDeclaredUrl)
+          ?? dynamicBinanceQueryPrefix(target, ts, declaredEndpoints);
         const staticTarget = (target ? tsStaticStringValue(target) : null) ?? dynamicQueryPrefix;
         const parsedTarget = staticTarget ? parseUrl(staticTarget) : null;
-        const fetchSafetyIssue = isFsiFetchTarget(parsedTarget)
-          ? fsiFetchSafetyIssue(target, node.arguments[1], staticTarget, ts, (callee) => !hasVisibleLexicalBinding(callee, sourceFile, bindings))
-          : isTaxedFetchTarget(parsedTarget)
-            ? taxedFetchSafetyIssue(target, node.arguments[1], staticTarget, ts, (callee) => !hasVisibleLexicalBinding(callee, sourceFile, bindings))
-            : null;
+        let fetchSafetyIssue = null;
+        if (isFsiFetchTarget(parsedTarget)) {
+          fetchSafetyIssue = fsiFetchSafetyIssue(target, node.arguments[1], staticTarget, ts, isGlobalEncoder);
+        } else if (isTaxedFetchTarget(parsedTarget)) {
+          fetchSafetyIssue = taxedFetchSafetyIssue(target, node.arguments[1], staticTarget, ts, isGlobalEncoder);
+        } else if (isBinanceFetchTarget(parsedTarget, staticTarget)) {
+          fetchSafetyIssue = binanceFetchSafetyIssue(target, node.arguments[1], staticTarget, ts, isGlobalEncoder, declaredEndpoints);
+        }
         const allowed = Boolean(
           isGlobalFetch &&
             !fetchSafetyIssue &&
@@ -2906,9 +2872,9 @@ function isClipboardMemberPath(memberPath) {
 // Inspect a fully resolved string value for a hardcoded address, unsafe scheme,
 // or undeclared external URL. Shared by the AST composite-string scan and the
 // i18n.json value scan so obfuscated payloads are caught wherever they resolve.
-function scanResolvedStringForResources(value, ctx) {
+function scanResolvedStringForResources(value, ctx, copyText = false) {
   if (typeof value !== "string" || !value) return null;
-  const addressMatch = /0x[a-fA-F0-9]{40}\b/.exec(value);
+  const addressMatch = copyText ? null : /0x[a-fA-F0-9]{40}\b/.exec(value);
   if (addressMatch) {
     const normalized = normalizeAddress(addressMatch[0]);
     if (!normalized || !ctx.contractPolicy.all.has(normalized)) {
@@ -2918,14 +2884,14 @@ function scanResolvedStringForResources(value, ctx) {
       };
     }
   }
-  const schemeMatch = /(?:javascript|vbscript|data):/i.exec(value);
-  if (schemeMatch) {
+  for (const schemeMatch of value.matchAll(/(?:javascript|vbscript|data):/gi)) {
+    if (copyText && schemeMatch[0].toLowerCase() === "data:" && isCopyTextDataProperty(value, schemeMatch.index)) continue;
     return {
       ruleId: "endpoint-policy/undeclared-url",
       message: `Unsafe ${schemeMatch[0]} resource assembled from string fragments is not allowed inside Vault source.`,
     };
   }
-  const urlMatch = /(?:https?:\/\/|wss?:\/\/|ipfs:\/\/|ar:\/\/)[^\s"'`<>)]+/i.exec(value);
+  const urlMatch = copyText ? null : /(?:https?:\/\/|wss?:\/\/|ipfs:\/\/|ar:\/\/)[^\s"'`<>)]+/i.exec(value);
   if (urlMatch) {
     const url = sanitizeUrlLiteral(urlMatch[0]);
     if (!isAllowlistedExternalUrl(url, ctx.declaredFrames)) {
@@ -3053,9 +3019,21 @@ function collectAstSecurityIssues(content, file, ctx) {
     if (isCompositeString) {
       const parent = node.parent;
       const parentIsPlus = parent && ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.PlusToken;
-      if (!parentIsPlus && !isIndexWithinRanges(tsNodeStart(node, sourceFile), ctx.externalLinkUrlSourceRanges)) {
+      const start = tsNodeStart(node, sourceFile);
+      if (ts.isTemplateExpression(node) && ctx.copyTextTemplateStarts.has(start)) {
+        // The complete string is copied as text. Its interpolated values still
+        // follow the normal resource checks, including after static folding.
         const folded = foldTsStaticString(node, varMap);
-        const finding = folded !== null ? scanResolvedStringForResources(folded, ctx) : null;
+        const unsafeScheme = scanResolvedStringForResources(folded, ctx, true);
+        if (unsafeScheme) add(unsafeScheme.ruleId, unsafeScheme.message, node);
+        else if (scanResolvedStringForResources(folded, ctx)) ctx.recordCopyText(start);
+        for (const { expression } of node.templateSpans) {
+          const finding = scanResolvedStringForResources(foldTsStaticString(expression, varMap), ctx);
+          if (finding) add(finding.ruleId, finding.message, expression);
+        }
+      } else if (!parentIsPlus && !isIndexWithinRanges(start, ctx.externalLinkUrlSourceRanges)) {
+        const folded = foldTsStaticString(node, varMap);
+        const finding = scanResolvedStringForResources(folded, ctx);
         if (finding) add(finding.ruleId, finding.message, node);
       }
     }
@@ -3302,6 +3280,10 @@ function collectManifestContractPolicy(manifest) {
   if (isStandaloneApp(manifest)) for (const contract of manifest.walletContracts ?? []) {
     const normalized = normalizeAddress(contract?.address); if (normalized) external.add(normalized);
     for (const spender of contract?.approvalSpenders ?? []) { const address = normalizeAddress(spender); if (address) external.add(address); }
+    for (const token of Array.isArray(contract?.erc20Approval?.allowlist) ? contract.erc20Approval.allowlist : []) {
+      const address = normalizeAddress(token);
+      if (address) external.add(address);
+    }
     for (const resolved of contract?.resolvedContracts ?? []) for (const spender of resolved?.approvalSpenders ?? []) { const address = normalizeAddress(spender); if (address) external.add(address); }
   }
   for (const address of builtIn) all.add(address);
@@ -4143,18 +4125,39 @@ function checkCode(vaultDir, manifest, i18n, manifestLocales) {
     issues.push(...collectSourceSyntaxIssues(rel, content));
     const scanContent = stripCommentsForScanning(content);
     const querySourceFile = createTsSourceFile(rel, content);
+    const supportsCopyText = item.name === "Component.tsx" && isStandaloneApp(manifest) && !manifestCapabilityIds(manifest).length;
+    const { ranges: copyTextRanges, templateStarts: copyTextTemplateStarts } = supportsCopyText
+      ? collectCopyTextSourceRanges(querySourceFile, ts)
+      : { ranges: [], templateStarts: new Set() };
+    const reviewedAgentRanges = supportsCopyText ? collectReviewedAgentInstructionRanges(vaultDir, querySourceFile, ts) : [];
+    let copyTextReviewIndex = Infinity;
+    const recordCopyText = (index) => { copyTextReviewIndex = Math.min(copyTextReviewIndex, index); };
+    const isCopyTextMatch = (index, length) => {
+      if (!copyTextRanges.some(([start, end]) => index >= start && index + length <= end)) return false;
+      recordCopyText(index);
+      return true;
+    };
+    const isReviewedAgentMatch = (index, length) => {
+      if (!reviewedAgentRanges.some(([start, end]) => index >= start && index + length <= end)) return false;
+      recordCopyText(index);
+      return true;
+    };
     const queryBindings = collectLexicalBindings(querySourceFile);
     issues.push(...collectFsiReadIssues(querySourceFile, ts, manifest.endpoints, rel));
+    issues.push(...collectBinanceReadIssues(querySourceFile, ts, manifest.endpoints, rel, {
+      resolvePropertyKey: (expression) => resolveLexicalStaticString(expression, querySourceFile, queryBindings),
+    }));
     issues.push(...collectQueryEncoderMutationIssues(querySourceFile, ts,
       (encoder) => !hasVisibleLexicalBinding(encoder, querySourceFile, queryBindings), rel));
-    const directFetchUsages = collectDirectFetchUsages(content, rel, declaredFetchUrls);
+    const directFetchUsages = collectDirectFetchUsages(content, rel, declaredFetchUrls, manifest.endpoints);
     const allowedDirectFetchTargetRanges = directFetchUsages.filter((usage) => usage.allowed && usage.targetRange).map((usage) => usage.targetRange);
     const externalLinkUsages = collectExternalLinkUsages(scanContent, rel);
     const externalLinkRanges = externalLinkUsages.map((usage) => [usage.tagStart, usage.tagEnd]);
     const externalLinkUrlSourceRanges = collectExternalLinkUrlSourceRanges(content, rel, externalLinkUsages);
     const externalLinkAllowedRanges = [...externalLinkRanges, ...externalLinkUrlSourceRanges];
     const binanceImageAnalysis = collectBinanceImageUsageAnalysis(content, rel);
-    const approvedResourceRanges = [...externalLinkAllowedRanges, ...binanceImageAnalysis.allowedUrlRanges];
+    const cardImageMedia = collectCardImageMediaUsage(querySourceFile, rel, { allowBitmap: isThreeR3FArtifact(manifest) });
+    const approvedResourceRanges = [...externalLinkAllowedRanges, ...binanceImageAnalysis.allowedUrlRanges, ...cardImageMedia.allowedUrlRanges];
     if (manifest?.mode === MINI_APP_MODE && item.name === "Component.tsx" && !hasMiniAppFullHeightRoot(content)) {
       issues.push(
         issue(
@@ -4280,9 +4283,12 @@ function checkCode(vaultDir, manifest, i18n, manifestLocales) {
     if (!isStandaloneApp(manifest)) issues.push(...checkResolvedContractSource(content, rel, manifest?.match?.bindings ?? []));
     issues.push(...collectBrowserGlobalMemberIssues(scanContent, rel, manifest));
     issues.push(...collectWindowOpenIssues(scanContent, rel));
-    issues.push(...collectAstSecurityIssues(content, rel, { declaredFrames, contractPolicy, externalLinkUrlSourceRanges: approvedResourceRanges }));
+    issues.push(...collectAstSecurityIssues(content, rel, {
+      declaredFrames, contractPolicy, externalLinkUrlSourceRanges: approvedResourceRanges,
+      copyTextTemplateStarts, recordCopyText,
+    }));
     if (item.name === "Component.tsx" || item.name === "LaunchConfig.tsx") {
-      issues.push(...collectHardcodedVisibleCopyIssues(content, rel));
+      issues.push(...collectHardcodedVisibleCopyIssues(scanContent, rel, copyTextRanges));
       issues.push(...collectInlineSvgIssues(content, rel));
     }
     const importRegex = /from\s+["'`]([^"'`]+)["'`]|import\s+["'`]([^"'`]+)["'`]/g;
@@ -4323,8 +4329,10 @@ function checkCode(vaultDir, manifest, i18n, manifestLocales) {
     issues.push(...collectIpfsContentIssues(scanContent, rel).map((item) => issue(item.severity, item.ruleId, item.message, item)));
     issues.push(...collectNftMetadataImageUsageIssues(scanContent, rel));
     issues.push(...binanceImageAnalysis.issues);
+    issues.push(...cardImageMedia.issues.map((item) => issue(item.severity, item.ruleId, item.message, item)));
     const requireRegex = /\brequire\s*\(/g;
     for (const match of scanContent.matchAll(requireRegex)) {
+      if (isCopyTextMatch(match.index, match[0].length) || isReviewedAgentMatch(match.index, match[0].length)) continue;
       issues.push(issue(BLOCKING, "imports-and-dependencies/require-call", "CommonJS require() is not allowed inside a Vault package.", { file: rel, line: lineForIndex(scanContent, match.index ?? -1) }));
     }
     for (const oracleUsage of collectReadOracleUsages(scanContent, rel)) {
@@ -4395,7 +4403,7 @@ function checkCode(vaultDir, manifest, i18n, manifestLocales) {
           issue(
             BLOCKING,
             "endpoint-policy/direct-fetch",
-            usage.fetchSafetyIssue ?? "fetch() requires a declared static HTTPS URL, or encoded query-value interpolation on the platform FSI or taxed.fun subdomain allowlist with explicit safe request options. Use sdk.readFsi for dynamic FSI paths.",
+            usage.fetchSafetyIssue ?? "fetch() requires a declared static HTTPS URL, or encoded query-value interpolation on a reviewed FSI, taxed.fun or Binance endpoint with explicit safe request options.",
             { file: rel, line: usage.line },
           ),
         );
@@ -4433,7 +4441,8 @@ function checkCode(vaultDir, manifest, i18n, manifestLocales) {
     for (const match of scanContent.matchAll(externalUrlRegex)) {
       if (isIndexWithinRanges(match.index, approvedResourceRanges) || isIndexWithinRanges(match.index, allowedDirectFetchTargetRanges)) continue;
       const url = sanitizeUrlLiteral(match[0]);
-      if (!isAllowlistedExternalUrl(url, declaredFrames)) {
+      if (!isAllowlistedExternalUrl(url, declaredFrames) && !isCopyTextMatch(match.index, match[0].length)
+        && !(isReviewedAgentRpcUrl(url) && isReviewedAgentMatch(match.index, match[0].length))) {
         issues.push(issue(BLOCKING, "endpoint-policy/undeclared-url", `URL ${url} is not an approved non-fetch resource. manifest.endpoints authorizes only direct static HTTPS fetch(...) targets. For user-facing navigation, use ExternalLink; for images, use host media, BinanceImage for exact-host bin.bnbstatic.com, or IpfsImage/IpfsBackground.`, { file: rel, line: lineForIndex(scanContent, match.index) }));
       }
     }
@@ -4448,7 +4457,18 @@ function checkCode(vaultDir, manifest, i18n, manifestLocales) {
       );
     }
     for (const scheme of UNSAFE_RESOURCE_SCHEMES) {
-      const schemeIndex = scanContent.toLowerCase().indexOf(scheme);
+      let schemeIndex = scanContent.toLowerCase().indexOf(scheme);
+      if (scheme === "data:" && schemeIndex >= 0) {
+        schemeIndex = -1;
+        const propertyOffsets = collectDataPropertySchemeOffsets(querySourceFile, ts);
+        for (const { index } of scanContent.matchAll(/data:/gi)) {
+          if (propertyOffsets.has(index)) continue;
+          const range = [...copyTextRanges, ...reviewedAgentRanges].find(([start, end]) => index >= start && index + scheme.length <= end);
+          if (range && isCopyTextDataProperty(scanContent.slice(...range), index - range[0])) continue;
+          schemeIndex = index;
+          break;
+        }
+      }
       if (schemeIndex >= 0) {
         issues.push(
           issue(
@@ -4471,9 +4491,12 @@ function checkCode(vaultDir, manifest, i18n, manifestLocales) {
     const hardcodedAddressRegex = /["'`]0x[a-fA-F0-9]{40}["'`]/g;
     for (const match of scanContent.matchAll(hardcodedAddressRegex)) {
       const normalizedAddress = normalizeAddress(match[0].slice(1, -1));
-      if (!normalizedAddress || !contractPolicy.all.has(normalizedAddress)) {
+      if ((!normalizedAddress || !contractPolicy.all.has(normalizedAddress)) && !isCopyTextMatch(match.index + 1, match[0].length - 2)) {
         issues.push(issue(BLOCKING, "security/hardcoded-address", `Hardcoded address ${match[0]} found in Vault source. Use runtime context addresses or declare intentional external contract addresses in manifest.`, { file: rel, line: lineForIndex(scanContent, match.index) }));
       }
+    }
+    if (Number.isFinite(copyTextReviewIndex)) {
+      issues.push(issue(WARNING, "manual-review/copy-text", "Review the instructions users can copy before publishing this App.", { file: rel, line: lineForIndex(scanContent, copyTextReviewIndex) }));
     }
     if (/refetchInterval\s*:\s*([0-4]?\d{1,3})(?!\d)/.test(scanContent)) {
       issues.push(issue(BLOCKING, "performance/refetch-too-fast", "refetchInterval below 5000ms is not allowed in Vault source.", { file: rel }));
@@ -4537,7 +4560,7 @@ function checkCode(vaultDir, manifest, i18n, manifestLocales) {
     if (item.name === "Component.tsx") {
       issues.push(...collectMultipleOutputObjectReadIssues(content, rel, abiFunctionOutputCounts));
       issues.push(...collectTxButtonStateIssues(content, rel));
-      if (requiresRiskStatus && hasComponentRiskStatusIntegration && !hasProminentRiskStatusPlacement(scanContent)) {
+      if (requiresRiskStatus && hasComponentRiskStatusIntegration && !hasProminentRiskStatusPlacement(scanContent, cardImageMedia.imageTagStarts)) {
         issues.push(
           issue(
             BLOCKING,
@@ -4714,7 +4737,7 @@ function collectManualReview(issues) {
       ruleId: item.ruleId,
     }));
 
-  return { standaloneWallet: issues.filter((x) => x.ruleId === "manual-review/standalone-wallet"), resolvedContracts: collectResolvedContractReview(issues), legacyDerivedWrites: issues.filter((x) => x.ruleId === "manual-review/legacy-derived-write-target"), nftAccountWithdrawals: collectNftAccountReview(issues), externalEndpoints, oracles, externalFrames, externalLinks, externalContracts, fullscreenLayouts, audioAssets: miniAppAudioAssets, miniAppAudioAssets, miniApp3D, vaultUI3D, miniApp3DFonts };
+  return { standaloneWallet: issues.filter((x) => x.ruleId === "manual-review/standalone-wallet"), anyErc20Approvals: issues.filter((x) => x.ruleId === "manual-review/any-erc20-approval"), resolvedContracts: collectResolvedContractReview(issues), legacyDerivedWrites: issues.filter((x) => x.ruleId === "manual-review/legacy-derived-write-target"), nftAccountWithdrawals: collectNftAccountReview(issues), externalEndpoints, oracles, externalFrames, externalLinks, externalContracts, fullscreenLayouts, audioAssets: miniAppAudioAssets, miniAppAudioAssets, miniApp3D, vaultUI3D, miniApp3DFonts };
 }
 
 function buildCheckReport(folderName, issues) {

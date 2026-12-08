@@ -1,4 +1,38 @@
-import { parseAbi, toFunctionSelector } from "viem";
+import { parseAbi, toFunctionSelector, toFunctionSignature } from "viem";
+
+export const VAULT_ASSEMBLY_ID = "vault-assembly-v1";
+export const isVaultAssemblyChain = (chainId) => chainId === 56 || chainId === 97;
+const [vaultAssemblyResolver, ...vaultAssemblyWrites] = parseAbi([
+  "function businessVault() view returns (address)",
+  "function commitTapeout(bytes32 commitment)",
+  "function revealTapeout(address receiver,uint256[5] sortedIds,bytes netlist,bytes32 userNonce,bytes32 salt) payable returns (uint256 minerId)",
+  "function verifyMiner(uint256 minerId) returns (bool)",
+  "function approve(address spender,uint256 amount) returns (bool)",
+  "function openFarmStake(uint256 tier,uint256 farmId) returns (uint256)",
+  "function openFarmStakeAmount(uint256 tier,uint256 farmId,uint256 amount) returns (uint256)",
+  "function buyFuel(uint256 id,uint256 tier,uint256 durationIndex,uint256 maximumCost) returns (uint256)",
+  "function claimFarmProduction(uint256 id) returns (uint256)",
+  "function claimMiner(uint256 id) returns (uint256)",
+  "function claimStakePrincipal(uint256 id) returns (uint256)",
+  "function claimStakeReward(uint256 id) returns (uint256)",
+  "function claimMany(uint256[] minerIds) returns ((address token,address account,uint256[] minerIds,uint256[] amounts,uint256 total,uint256 positiveCount,uint64 asOf,bool complete,uint64 nextExpiry,uint256 asOfBlock))",
+  "function claimRewards(address account,uint256[] miners,uint256[] stakes,uint256[] farms) returns ((address token,address account,(uint256[] ids,uint256[] amounts,uint256 total) miners,(uint256[] ids,uint256[] amounts,uint256 total) stakes,(uint256[] ids,uint256[] amounts,uint256 total) farms,uint256 total,uint256 positiveCount,uint256 asOfBlock,uint64 asOf,bool complete,uint64 nextExpiry))",
+  "function createFarm(string name,uint256 expectedBurnCost,string logoCID) returns (uint256)",
+  "function upgradeFarm(uint256 id)",
+  "function joinFarm(uint256 id,uint256 farmId)",
+  "function exitFarm(uint256 id)",
+  "function joinFarm(uint256 id,bytes8 code)",
+  "function claimBurnPowerReward(uint256 farmId) returns (uint256)",
+  "function checkpoint(uint256 maxSteps) returns (bool complete,uint64 asOf)",
+  "function checkpointFarmStats(uint256 id,uint256 maxSteps) returns (bool complete,uint64 asOf)",
+  "function clearExpiredTapeout(address designer,bytes32 commitment)",
+  "function openFarmStakeWithProof(uint256 tier,bytes8 code,uint256 amount,uint256 minPower,bytes proof) returns (uint256)",
+  "function burnForFarmPower(bytes8 code,uint256 amount,uint256 minPower,bytes proof) returns (uint256)",
+  // A binding chooses one result ABI for each claim selector.
+  "function claimMany(uint256[] minerIds) returns ((address token,address account,uint256[] minerIds,uint256[] amounts,uint256 total,uint256 positiveCount,uint64 asOf,bool complete,uint64 nextExpiry,uint256 asOfBlock,uint256[] minerBurnAmounts,uint256[] minerPayoutWads,uint256 totalMinerBurn))",
+  "function claimRewards(address account,uint256[] miners,uint256[] stakes,uint256[] farms) returns ((address token,address account,(uint256[] ids,uint256[] amounts,uint256 total) miners,(uint256[] ids,uint256[] amounts,uint256 total) stakes,(uint256[] ids,uint256[] amounts,uint256 total) farms,uint256 total,uint256 positiveCount,uint256 asOfBlock,uint64 asOf,bool complete,uint64 nextExpiry,uint256[] minerBurnAmounts,uint256[] minerPayoutWads,uint256 totalMinerBurn))",
+]);
+const maxVaultAssemblyWrites = new Set(vaultAssemblyWrites.map(toFunctionSelector)).size;
 
 const forbiddenName = /^(?:execute(?:Call|Batch)?|multicall|delegatecall|approve|increaseAllowance|decreaseAllowance|setApprovalForAll|transferOwnership|acceptOwnership|upgradeTo.*|setConfig|setSwapPath|setSplit)$/i;
 const forbiddenSignatures = ["executeCall(address,uint256,bytes)", "approve(address,uint256)", "setApprovalForAll(address,bool)", "transferOwnership(address)", "upgradeTo(address)", "upgradeToAndCall(address,bytes)"];
@@ -14,8 +48,36 @@ function func(text) {
   return entries[0];
 }
 const hasDynamicBytes = (p) => /^bytes(?:\[|$)/.test(p.type) || p.components?.some(hasDynamicBytes);
+
+function sameParameters(actual, expected) {
+  return actual.length === expected.length && actual.every((parameter, index) =>
+    parameter.type === expected[index].type
+      && sameParameters(parameter.components ?? [], expected[index].components ?? []));
+}
+
+function sameFunction(actual, expected) {
+  return toFunctionSignature(actual) === toFunctionSignature(expected)
+    && actual.stateMutability === expected.stateMutability
+    && sameParameters(actual.outputs, expected.outputs);
+}
+
+function parseVaultAssembly(input) {
+  requireRule(Object.keys(input).every((key) => ["id", "label", "resolver", "allow"].includes(key))
+    && input.label === "vault", "invalid-assembly-declaration");
+  requireRule(sameFunction(func(input.resolver), vaultAssemblyResolver), "invalid-assembly-resolver");
+  requireRule(Array.isArray(input.allow) && input.allow.length >= 2
+    && input.allow.length <= maxVaultAssemblyWrites, "invalid-assembly-writes");
+  const declared = input.allow.map(func);
+  const writes = vaultAssemblyWrites.filter((method) => declared.some((entry) => sameFunction(entry, method)));
+  requireRule(writes.length === declared.length
+    && new Set(writes.map(toFunctionSelector)).size === writes.length
+    && vaultAssemblyWrites.slice(0, 2).every((method) => writes.includes(method)), "invalid-assembly-writes");
+  return { definition: structuredClone(input), resolver: structuredClone(vaultAssemblyResolver), writes: structuredClone(writes), reads: [] };
+}
+
 export function parseResolvedContract(input) {
   requireRule(input && typeof input === "object" && !Array.isArray(input), "invalid-declaration");
+  if (input.id === VAULT_ASSEMBLY_ID) return parseVaultAssembly(input);
   const allowed = new Set(["id", "label", "resolver", "allow", "read", "payable", "maxValueWei", "codePattern", "codeHash", "implementationCodeHash", "checks"]);
   requireRule(Object.keys(input).every((k) => allowed.has(k)), "unknown-field");
   const definition = structuredClone(input);

@@ -1,24 +1,46 @@
-import { isAddress, isHex, decodeFunctionData, encodeFunctionData, type TransactionReceipt } from "viem";
+import { isAddress, isHex, decodeFunctionData, encodeFunctionData, parseAbi, type TransactionReceipt } from "viem";
 import { createAppWalletContracts } from "./appWalletContracts";
+import { erc20Abi } from "./erc20";
 import { createIpfsTextReader } from "./ipfsText";
 import { readFsiJson } from "./fsi";
+import { createBinanceTokenMarketSdk, type BinanceTokenMarketSdk } from "./binanceTokenMarketData";
 import type { ResolvedContractHandle } from "./resolvedContractTypes";
 import { resolveSafeContractWriteFeeOverrides } from "./contractWriteFees";
 import { readContractEventsInBlockRanges } from "./contractEvents";
 import type { Address, ContractReadRequest, ContractWriteRequest, ContractEventRequest, FlapI18n, FlapNotify, FlapWallet, MediaUploader, MediaUploadOptions, SimulateResult, VaultManifest } from "./types";
 
+const erc20ApprovalAbi = parseAbi([
+  "function approve(address spender,uint256 amount) returns (bool)",
+  "function allowance(address owner,address spender) view returns (uint256)",
+  "function decimals() view returns (uint8)",
+]);
+
 export const FLAP_WALLET_RUNTIME_VERSION = 1;
+export const PRESALE_APPROVAL_VERSION = 1;
+export const APP_ERC20_READ_VERSION = 1;
 export interface FlapSendTransactionRequest { to: Address; value?: bigint; data?: `0x${string}`; gas?: bigint; gasPrice?: bigint }
 export interface FlapTransactionReceipt { hash: Address; status: "success" | "reverted"; blockNumber: bigint; logs: TransactionReceipt["logs"] }
-export interface FlapChainSdk {
+export interface PresaleQuoteApprovalRequest { pool: ResolvedContractHandle; amount: bigint }
+export interface FlapErc20Metadata { name: string | null; symbol: string | null; decimals: number }
+export interface FlapErc20ApprovalTarget { contractId: string; token: Address }
+export interface FlapErc20ApprovalRequest extends FlapErc20ApprovalTarget { amount: bigint; account?: Address }
+export interface FlapChainSdk extends BinanceTokenMarketSdk {
   context: { chainId: number; manifest: VaultManifest };
   i18n: FlapI18n;
   notify: FlapNotify;
   wallet: Omit<FlapWallet, "balance">;
   resolveContract(id: string, args: readonly unknown[]): Promise<ResolvedContractHandle>;
   readContract<T = unknown>(request: ContractReadRequest): Promise<T>;
+  /** Opt-in display snapshot only. Never use its results as transaction authorization. */
+  withDisplayReadBatch?<T>(read: (sdk: Pick<FlapChainSdk, "context" | "readContract" | "resolveContract">) => Promise<T>): Promise<T>;
   simulateContract(request: ContractWriteRequest): Promise<SimulateResult>;
   writeContract(request: ContractWriteRequest): Promise<Address>;
+  approveQuote(request: PresaleQuoteApprovalRequest): Promise<Address>;
+  readErc20Metadata(token: Address, options?: { decimalsOnly?: false }): Promise<FlapErc20Metadata>;
+  readErc20Metadata(token: Address, options: { decimalsOnly: true }): Promise<Pick<FlapErc20Metadata, "decimals">>;
+  readErc20Balance(token: Address): Promise<bigint>;
+  readErc20Approval(target: FlapErc20ApprovalTarget): Promise<{ allowance: bigint; decimals: number }>;
+  approveErc20(request: FlapErc20ApprovalRequest): Promise<Address>;
   sendTransaction(request: FlapSendTransactionRequest): Promise<Address>;
   waitForTx(hash: Address): Promise<FlapTransactionReceipt>;
   getGasPrice(): Promise<bigint>;
@@ -32,12 +54,19 @@ export interface FlapChainSdk {
   openExplorerTx(hash: Address): void;
 }
 export interface FlapWalletAccount { address?: Address; chainId?: number; isConnected: boolean }
+/** Host-created reads pinned to one block; no wallet or transaction capabilities. */
+export interface FlapDisplayReadSnapshot {
+  getCode(address: Address): Promise<`0x${string}` | undefined>;
+  readContract(request: ContractReadRequest): Promise<unknown>;
+}
 /** Host-only transport: never supplied by uploaded components. */
 export interface FlapWalletRuntime {
   chains: readonly { id: number; name: string; explorerBaseUrl?: string }[];
   readOnly?: boolean;
   generation?: string;
   assertActive?(): void;
+  /** Authorize the reviewed Launcher for this host context and resolve its ERC20 quote token and cap. */
+  resolvePresaleApproval?(input: { chainId: number; policyId: string; factory: Address; launcher: Address }): Promise<{ quoteToken: Address; maxApprovalWei: bigint }>;
   getAccount(): FlapWalletAccount;
   connect(): void;
   disconnect(): void;
@@ -48,6 +77,7 @@ export interface FlapWalletRuntime {
   sendTransaction(chainId: number, request: FlapSendTransactionRequest & { account: Address }): Promise<Address>;
   waitForTx(chainId: number, hash: Address): Promise<FlapTransactionReceipt>;
   getCode(chainId: number, address: Address): Promise<`0x${string}` | undefined>;
+  createDisplayReadSnapshot?(chainId: number): Promise<FlapDisplayReadSnapshot>;
   getGasPrice(chainId: number): Promise<bigint>;
   getBlockNumber(chainId: number): Promise<bigint>;
   getBalance(chainId: number, address: Address): Promise<bigint>;
@@ -69,9 +99,12 @@ function assertValue(value?: bigint) {
 export function createFlapChainSdk(runtime: FlapWalletRuntime, input: {
   chainId: number; manifest: VaultManifest; writableChains: readonly number[]; i18n: FlapI18n; notify: FlapNotify;
   readIpfsText?: (cid: string, path?: string) => Promise<string>;
+  binanceTokenMarket?: BinanceTokenMarketSdk;
 }): FlapChainSdk {
   const { chainId, i18n, notify } = input;
   const manifest = structuredClone(input.manifest);
+  const binanceEndpoints = structuredClone(manifest.endpoints);
+  const binanceTokenMarket = input.binanceTokenMarket ?? createBinanceTokenMarketSdk(() => binanceEndpoints);
   const writableChains = [...input.writableChains];
   const chain = runtime.chains.find((item) => item.id === chainId);
   if (!Number.isSafeInteger(chainId) || !chain) throw new Error(`Unsupported host chain ${chainId}.`);
@@ -92,10 +125,58 @@ export function createFlapChainSdk(runtime: FlapWalletRuntime, input: {
     const prepared = appPolicy?.snapshot(request);
     const snapshot = prepared?.request ?? structuredClone(request);
     assertValue(snapshot.value);
-    const fees = await resolveSafeContractWriteFeeOverrides(snapshot, () => runtime.getGasPrice(chainId));
-    const call = appPolicy && prepared ? await appPolicy.validate(prepared, true) : contractRequest(snapshot);
+    const fees = await resolveSafeContractWriteFeeOverrides(snapshot, () => runtime.getGasPrice(chainId), chainId);
+    const { call, presaleQuoteToken } = appPolicy && prepared
+      ? await appPolicy.validate(prepared, true, account)
+      : { call: contractRequest(snapshot), presaleQuoteToken: undefined };
     writeAccount(account);
-    return { call: { ...call, ...fees, account, value: snapshot.value }, prepared };
+    return { call: { ...call, ...fees, account, value: snapshot.value }, prepared, presaleQuoteToken };
+  }
+  function assertErc20ReadTarget(token: unknown): asserts token is Address {
+    runtime.assertActive?.();
+    if (!appPolicy) throw new Error("ERC-20 reads by address are available to standalone Mini Apps.");
+    assertAddress(token);
+  }
+
+  async function readErc20Text(token: Address, functionName: "name" | "symbol") {
+    try {
+      const text = await runtime.readContract(chainId, { address: token, abi: erc20Abi, functionName });
+      return typeof text === "string" ? text.trim() || null : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function readTokenDecimals(token: Address) {
+    const decimals = await runtime.readContract(chainId, { address: token, abi: erc20Abi, functionName: "decimals" });
+    if (typeof decimals !== "number" || !Number.isInteger(decimals) || decimals < 0 || decimals > 255) {
+      throw new Error("Invalid ERC-20 decimals.");
+    }
+    return decimals;
+  }
+
+  function readErc20Metadata(token: Address, options?: { decimalsOnly?: false }): Promise<FlapErc20Metadata>;
+  function readErc20Metadata(token: Address, options: { decimalsOnly: true }): Promise<Pick<FlapErc20Metadata, "decimals">>;
+  async function readErc20Metadata(token: Address, options?: { decimalsOnly?: boolean }) {
+    assertErc20ReadTarget(token);
+    if (options?.decimalsOnly === true) {
+      const decimals = await readTokenDecimals(token);
+      runtime.assertActive?.();
+      return { decimals };
+    }
+    const [name, symbol, decimals] = await Promise.all([
+      readErc20Text(token, "name"),
+      readErc20Text(token, "symbol"),
+      readTokenDecimals(token),
+    ]);
+    runtime.assertActive?.();
+    return { name, symbol, decimals };
+  }
+
+  function erc20Approval(contractId: string, token: Address) {
+    if (!appPolicy) throw new Error("app-wallet/undeclared-erc20-approval");
+    assertAddress(token);
+    return appPolicy.erc20Approval(contractId, token);
   }
   let switchingChain = false;
   const wallet: Omit<FlapWallet, "balance"> = {
@@ -113,8 +194,48 @@ export function createFlapChainSdk(runtime: FlapWalletRuntime, input: {
     context: { chainId, manifest }, i18n, notify, wallet,
     resolveContract: async (id, args) => { if (!appPolicy) throw new Error("Use the Vault SDK's resolveContract for bound targets."); return appPolicy.resolveContract(id, args); },
     readContract: async <T,>(request: ContractReadRequest) => {
-      const call = appPolicy ? await appPolicy.validate(appPolicy.snapshot(request), false) : contractRequest(request);
+      const call = appPolicy ? (await appPolicy.validate(appPolicy.snapshot(request), false)).call : contractRequest(request);
       return runtime.readContract(chainId, call) as Promise<T>;
+    },
+    withDisplayReadBatch: async <T,>(read: (sdk: Pick<FlapChainSdk, "context" | "readContract" | "resolveContract">) => Promise<T>) => {
+      let active = true;
+      const assertActive = () => { if (!active) throw new Error("app-wallet/display-batch-closed"); runtime.assertActive?.(); };
+      let pendingSnapshot: Promise<FlapDisplayReadSnapshot> | undefined;
+      // Resolve the block lazily: invalid quantities/targets need no extra RPC.
+      const snapshot = () => {
+        assertActive();
+        if (!pendingSnapshot) {
+          const pending = Promise.resolve().then(() => runtime.createDisplayReadSnapshot!(chainId));
+          pendingSnapshot = pending;
+          void pending.catch(() => { if (pendingSnapshot === pending) pendingSnapshot = undefined; });
+        }
+        return pendingSnapshot;
+      };
+      const pinned: FlapDisplayReadSnapshot = {
+        getCode: async address => { const reads = await snapshot(); assertActive(); return reads.getCode(address); },
+        readContract: async request => { const reads = await snapshot(); assertActive(); return reads.readContract(request); },
+      };
+      // Older hosts keep the exact fresh-read path, without claiming a snapshot
+      // or caching latest reads across potentially different blocks.
+      const scopedPolicy = runtime.createDisplayReadSnapshot ? appPolicy?.withDisplayReadSnapshot(pinned) : undefined;
+      const facade = Object.freeze({
+        context: { chainId, manifest },
+        resolveContract: async (id: string, args: readonly unknown[]) => {
+          assertActive();
+          if (!appPolicy) throw new Error("Use the Vault SDK's resolveContract for bound targets.");
+          const handle = await (scopedPolicy ? scopedPolicy.resolveContract(id, args) : appPolicy.resolveContract(id, args));
+          assertActive(); return handle;
+        },
+        readContract: async <R,>(request: ContractReadRequest): Promise<R> => {
+          assertActive();
+          const call = appPolicy ? (scopedPolicy ? await scopedPolicy.validate(appPolicy.snapshot(request)) : await appPolicy.validate(appPolicy.snapshot(request), false)).call : contractRequest(request);
+          assertActive();
+          const value = runtime.createDisplayReadSnapshot ? await pinned.readContract(call) : await runtime.readContract(chainId, call);
+          assertActive(); return value as R;
+        },
+      });
+      try { return await read(facade); }
+      finally { active = false; scopedPolicy?.close(); pendingSnapshot = undefined; }
     },
     simulateContract: async (request) => {
       const { call } = await prepareWrite(request);
@@ -122,12 +243,70 @@ export function createFlapChainSdk(runtime: FlapWalletRuntime, input: {
       return { request: { ...call, ...(typeof request.contract === "object" ? { contract: request.contract, address: undefined } : {}) }, result };
     },
     writeContract: async (request) => {
-      let { call, prepared } = await prepareWrite(request);
+      const { call, prepared, presaleQuoteToken } = await prepareWrite(request);
       if (appPolicy && prepared?.record) {
         await runtime.simulateContract(chainId, call);
-        call = { ...call, ...await appPolicy.validate(prepared, true), account: call.account };
+        const rechecked = await appPolicy.validate(prepared, true, call.account);
+        if (rechecked.presaleQuoteToken?.toLowerCase() !== presaleQuoteToken?.toLowerCase()) throw new Error("app-wallet/presale-quote-changed");
       }
       writeAccount(call.account);
+      return runtime.writeContract(chainId, call);
+    },
+    approveQuote: async (request) => {
+      const account = writeAccount();
+      if (!appPolicy) throw new Error("app-wallet/presale-approval-unavailable");
+      const prepared = appPolicy.snapshotQuoteApproval(request);
+      const call = await appPolicy.validateQuoteApproval(prepared);
+      writeAccount(account);
+      const accepted = await runtime.simulateContract(chainId, { ...call, account });
+      if (accepted !== true) throw new Error("app-wallet/presale-approval-simulation-failed");
+      const rechecked = await appPolicy.validateQuoteApproval(prepared);
+      if (rechecked.address.toLowerCase() !== call.address.toLowerCase()) throw new Error("app-wallet/presale-quote-changed");
+      writeAccount(account);
+      return runtime.writeContract(chainId, { ...call, account });
+    },
+    readErc20Metadata,
+    readErc20Balance: async token => {
+      assertErc20ReadTarget(token);
+      const { address: owner, isConnected } = runtime.getAccount();
+      if (!isConnected || !owner) throw new Error("Connect the host wallet before reading its ERC-20 balance.");
+      const balance = await runtime.readContract(chainId, { address: token, abi: erc20Abi, functionName: "balanceOf", args: [owner] });
+      runtime.assertActive?.();
+      const current = runtime.getAccount();
+      if (!current.isConnected || current.address?.toLowerCase() !== owner.toLowerCase()) {
+        throw new Error("The host wallet account changed. Read the balance again.");
+      }
+      if (typeof balance !== "bigint" || balance < 0n) throw new Error("Invalid ERC-20 balance.");
+      return balance;
+    },
+    readErc20Approval: async ({ contractId, token }) => {
+      runtime.assertActive?.();
+      const { spender, checkContracts } = erc20Approval(contractId, token);
+      const account = runtime.getAccount();
+      if (!account.isConnected || !account.address) throw new Error("Connect the host wallet before reading its allowance.");
+      await checkContracts();
+      const [allowance, decimals] = await Promise.all([
+        runtime.readContract(chainId, { address: token, abi: erc20ApprovalAbi, functionName: "allowance", args: [account.address, spender] }),
+        runtime.readContract(chainId, { address: token, abi: erc20ApprovalAbi, functionName: "decimals" }),
+      ]);
+      runtime.assertActive?.();
+      const current = runtime.getAccount();
+      if (!current.isConnected || current.address?.toLowerCase() !== account.address.toLowerCase()) {
+        throw new Error("The host wallet account changed. Review the transaction again.");
+      }
+      if (typeof allowance !== "bigint" || typeof decimals !== "number") throw new Error("Invalid ERC-20 approval state.");
+      return { allowance, decimals };
+    },
+    approveErc20: async ({ contractId, token, amount, account: expected }) => {
+      const account = writeAccount(expected);
+      const { spender, maxAmount, checkContracts } = erc20Approval(contractId, token);
+      if (typeof amount !== "bigint" || amount < 0n || amount > maxAmount) throw new Error("app-wallet/approval-cap-exceeded");
+      const call = { address: token, abi: erc20ApprovalAbi, functionName: "approve", args: [spender, amount], account };
+      await checkContracts();
+      writeAccount(account);
+      if (await runtime.simulateContract(chainId, { ...call, args: [...call.args] }) !== true) throw new Error("app-wallet/erc20-approval-simulation-failed");
+      await checkContracts();
+      writeAccount(account);
       return runtime.writeContract(chainId, call);
     },
     sendTransaction: async (request) => {
@@ -151,6 +330,7 @@ export function createFlapChainSdk(runtime: FlapWalletRuntime, input: {
     },
     readIpfsText: input.readIpfsText ?? createIpfsTextReader(),
     readFsi: <T,>(path: string, params?: Record<string, string>) => readFsiJson<T>(manifest.endpoints ?? [], path, params),
+    ...binanceTokenMarket,
     uploadImage: (file, options) => runtime.upload({ kind: "image", file, chainId, ...options }),
     uploadText: (text, options) => runtime.upload({ kind: "text", file: new Blob([text], { type: "text/plain;charset=utf-8" }), chainId, ...options }),
     openExplorerTx: (hash) => { if (chain.explorerBaseUrl && /^0x[0-9a-f]{64}$/i.test(hash)) runtime.openUrl(`${chain.explorerBaseUrl.replace(/\/$/, "")}/tx/${hash}`); },

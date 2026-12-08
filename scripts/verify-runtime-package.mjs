@@ -179,20 +179,50 @@ async function main() {
     throw new Error("The shared UI export must include the controlled VideoSessionPlayer.");
   }
   const sdkModule = await import(`${pathToFileURL(path.join(packageDir, "sdk.js")).href}?verify=${Date.now()}`);
+  const farmCode = sdkModule.encodeVaultAssemblyFarmCode?.("AB123456");
+  if (farmCode?.code !== "0x4142313233343536" || farmCode.id !== 0x4142313233343536n) {
+    throw new Error("Vault assembly farm code encoding is missing from the public SDK.");
+  }
   const hostModule = await import(`${pathToFileURL(path.join(packageDir, "host.js")).href}?verify=${Date.now()}`);
   if ("VaultRuntimeProvider" in sdkModule || typeof hostModule.VaultRuntimeProvider !== "function") throw new Error("Provider must be host-only.");
+  if (runtimeContract.sdkFeatures?.resolvedWriteConstraints !== 1) throw new Error("The shared runtime must declare resolved write constraints v1.");
+  if (runtimeContract.sdkFeatures?.presaleApproval !== 1 || sdkModule.PRESALE_APPROVAL_VERSION !== 1) throw new Error("The shared runtime must expose presale approval v1.");
 
+  if (
+    runtimeContract.uiFeatures?.cardImageMedia !== 1 ||
+    typeof uiModule.CardImage !== "function" ||
+    typeof uiModule.useCardImageBitmap !== "function"
+  ) {
+    throw new Error("The shared runtime must expose controlled card image media.");
+  }
   if (typeof uiModule.CopyButton !== "function" || runtimeContract.uiFeatures?.copyButton !== 1) {
     throw new Error("The shared runtime must export CopyButton and declare uiFeatures.copyButton version 1.");
   }
   if (typeof uiModule.IpfsText !== "function" || typeof uiModule.IpfsImage !== "function" || sdkModule.IPFS_CONTENT_VERSION !== 1 || runtimeContract.sdkFeatures?.ipfsContent !== 1) throw new Error("The coordinated runtime must expose controlled dynamic IPFS content.");
   if (runtimeContract.sdkFeatures?.miniAppRouting !== 1 || sdkModule.MINI_APP_ROUTING_VERSION !== 1 || typeof sdkModule.useMiniAppRouter !== "function" || ["parseMiniAppPath", "createMiniAppMemoryRouter", "createMiniAppBrowserRouter"].some((name) => typeof hostModule[name] !== "function")) throw new Error("The shared runtime must expose host-owned Mini App routing v1.");
+  if (runtimeContract.sdkFeatures?.appErc20Approval !== 1 || sdkModule.APP_ERC20_APPROVAL_VERSION !== 1) throw new Error("The shared runtime must expose Mini App ERC-20 approval v1.");
+  if (runtimeContract.sdkFeatures?.appErc20Read !== 1 || sdkModule.APP_ERC20_READ_VERSION !== 1) throw new Error("The shared runtime must expose Mini App ERC-20 reads v1.");
+  if (runtimeContract.sdkFeatures?.binanceTokenDynamicInfo !== 1 || sdkModule.BINANCE_TOKEN_DYNAMIC_INFO_VERSION !== 1) {
+    throw new Error("The shared runtime must expose Binance dynamic market data v1.");
+  }
+  if (runtimeContract.sdkFeatures?.binanceTokenMarketData !== 1 || sdkModule.BINANCE_TOKEN_MARKET_DATA_VERSION !== 1) {
+    throw new Error("The shared runtime must expose Binance token search, metadata and K-lines v1.");
+  }
+  const binanceMethods = ["readBinanceTokenDynamicInfo", "searchBinanceTokens", "readBinanceTokenMetadata", "readBinanceTokenKlines"];
   if (["parseMiniAppPath", "createMiniAppMemoryRouter", "createMiniAppBrowserRouter"].some((name) => name in sdkModule)) throw new Error("Mini App route adapters must remain host-only.");
   const routeProps = {
     manifest: { schemaVersion: 2, mode: "mini-app", appModel: "standalone", slug: "route-package-test", artifactId: "route-package-test", match: { bindings: [] } },
     session: { isConnected: false, isAuthenticated: false, isLoading: false, connect() {}, async signIn() {} },
     i18n: { locale: "en", t: (key) => key }, notify: {},
   };
+  function BinanceMarketProbe() {
+    const sdk = sdkModule.useMiniAppSdk();
+    for (const method of binanceMethods) {
+      if (typeof sdk[method] !== "function") throw new Error(`The packed Mini App SDK must expose ${method}.`);
+    }
+    return null;
+  }
+  renderToStaticMarkup(createElement(sdkModule.MiniAppRuntimeProvider, routeProps, createElement(BinanceMarketProbe)));
   function RouteProbe() { const route = sdkModule.useMiniAppRouter(); return createElement("output", null, `${route.pathname}${route.search}`); }
   const routeMarkup = renderToStaticMarkup(createElement(sdkModule.MiniAppRuntimeProvider, { ...routeProps, router: hostModule.createMiniAppMemoryRouter("/orders/42?tab=history") }, createElement(RouteProbe)));
   if (!routeMarkup.includes("/orders/42?tab=history")) throw new Error("The packed Mini App routing provider/hook must share one context.");
@@ -200,8 +230,36 @@ async function main() {
   try { renderToStaticMarkup(createElement(sdkModule.MiniAppRuntimeProvider, routeProps, createElement(RouteProbe))); }
   catch (error) { unsupportedRoute = error instanceof Error && error.message.includes("mini-app-routing-unsupported"); }
   if (!unsupportedRoute) throw new Error("Routing-dependent Apps must fail explicitly when the host supplies no route adapter.");
+  const erc20Token = "0x1111111111111111111111111111111111111111";
+  let erc20Sdk;
+  let erc20ReadCount = 0;
+  function Erc20ReadProbe() { erc20Sdk = sdkModule.useFlapSdk({ chainId: 56 }); return null; }
+  renderToStaticMarkup(createElement(sdkModule.MiniAppRuntimeProvider, {
+    ...routeProps,
+    runtime: {
+      chains: [{ id: 56, name: "BNB Smart Chain" }],
+      getAccount: () => routeProps.session,
+      async readContract(chainId, { address, functionName }) {
+        erc20ReadCount++;
+        if (chainId !== 56 || address !== erc20Token || functionName !== "decimals") throw new Error("Unexpected ERC-20 read.");
+        return 6;
+      },
+    },
+  }, createElement(Erc20ReadProbe)));
+  if (typeof erc20Sdk?.readErc20Balance !== "function") throw new Error("The packed chain SDK must expose ERC-20 balance reads.");
+  const precision = await erc20Sdk.readErc20Metadata(erc20Token, { decimalsOnly: true });
+  if (precision.decimals !== 6 || erc20ReadCount !== 1) throw new Error("The packed chain SDK must read ERC-20 precision once for a guest.");
   const readme = await readText(path.join(packageDir, "README.md"));
   for (const term of ["useMiniAppRouter()", "createMiniAppMemoryRouter", "createMiniAppBrowserRouter", "sdkFeatures.miniAppRouting"]) {
+    if (!readme.includes(term)) throw new Error(`The published README must document ${term}.`);
+  }
+  for (const term of ["readErc20Metadata(", "decimalsOnly: true", "readErc20Balance(", "sdkFeatures.appErc20Read", "readErc20Approval(", "approveErc20(", "sdkFeatures.appErc20Approval"]) {
+    if (!readme.includes(term)) throw new Error(`The published README must document ${term}.`);
+  }
+  for (const term of [...binanceMethods.map((method) => method + "("), "sdkFeatures.binanceTokenDynamicInfo", "sdkFeatures.binanceTokenMarketData"]) {
+    if (!readme.includes(term)) throw new Error(`The published README must document ${term}.`);
+  }
+  for (const term of ["CardImage", "useCardImageBitmap(", "uiFeatures.cardImageMedia"]) {
     if (!readme.includes(term)) throw new Error(`The published README must document ${term}.`);
   }
   if ("writeCopyText" in uiModule) throw new Error("Clipboard writes must remain private to CopyButton.");
@@ -254,6 +312,9 @@ async function main() {
     throw new Error("Controlled image/text upload handler is missing from the runtime server export.");
   }
   const sdkTypes = await readDeclarationGraph(path.join(packageDir, "sdk.d.mts"));
+  if (!sdkTypes.includes("encodeVaultAssemblyFarmCode")) {
+    throw new Error("Vault assembly farm code encoding is missing from the public SDK types.");
+  }
   if (!sdkTypes.includes("uploadImage(") || !sdkTypes.includes("uploadText(") || !sdkTypes.includes("createLocalMediaUploader")) {
     throw new Error("Controlled image/text upload API is missing from the public SDK types.");
   }

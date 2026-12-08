@@ -31,6 +31,7 @@ import { createFlapChainSdk } from "./flapChainRuntime";
 import { chainLabelForChain, createVaultRuntimeContext } from "./runtimeContext";
 import { fetchOracleJson } from "./oracle";
 import { readFsiJson } from "./fsi";
+import { createBinanceTokenMarketSdk } from "./binanceTokenMarketData";
 import { createIpfsTextReader } from "./ipfsText";
 import { createLocalNftMetadataReader, nftTokenUriAbi, vaultV2NftAbi } from "./nftMetadata";
 import { RuntimeContext } from "./runtimeStore";
@@ -38,9 +39,11 @@ import { isValidAddress, ZERO_ADDRESS } from "./taxInfo";
 import { resolveSafeContractWriteFeeOverrides } from "./contractWriteFees";
 import { readContractEventsInBlockRanges } from "./contractEvents";
 import { createResolvedContractRuntime } from "./resolvedContracts";
+import type { VaultAssemblyHostContext } from "./vaultAssembly";
 import { snapshotGenericContractWrite, withdrawNftAccount as runNftAccountWithdrawal } from "./nftAccountWithdrawal";
 import type { NftAccountWithdrawalPolicy, NftAccountWithdrawalRequest } from "./nftAccountTypes";
 import { createLocalMediaUploader } from "./mediaUpload";
+import { pollTransactionReceipt } from "./transactionReceipt";
 
 export { useFlapI18n, useFlapNotify, useFlapSdk, useVaultContext } from "./runtimeStore";
 
@@ -64,6 +67,8 @@ export interface RuntimeProviderProps {
   mediaUploader?: MediaUploader;
   /** Host-reviewed deployment pins. Artifact declarations never grant approval. */
   nftAccountWithdrawalPolicies?: readonly NftAccountWithdrawalPolicy[];
+  /** Chain-specific permission selected by the host for verified artifact bytes. */
+  vaultAssembly?: VaultAssemblyHostContext;
   /** Warning mode is for local migration diagnostics only. */
   contractTargetPolicy?: "strict" | "warn";
 }
@@ -101,7 +106,7 @@ function getPreviewOracleEndpoint(extraConfig: Record<string, unknown> | undefin
   return typeof endpoint === "string" ? endpoint : undefined;
 }
 
-export function VaultRuntimeProvider({ children, manifest, i18n, runtimeContext: runtimeOverrides, hostRuntimeResult, locale = "en", oracleReader, nftMetadataReader, mediaUploader, nftAccountWithdrawalPolicies = EMPTY_NFT_ACCOUNT_POLICIES, contractTargetPolicy = "strict" }: RuntimeProviderProps) {
+export function VaultRuntimeProvider({ children, manifest, i18n, runtimeContext: runtimeOverrides, hostRuntimeResult, locale = "en", oracleReader, nftMetadataReader, mediaUploader, nftAccountWithdrawalPolicies = EMPTY_NFT_ACCOUNT_POLICIES, contractTargetPolicy = "strict", vaultAssembly }: RuntimeProviderProps) {
   const [version, setVersion] = useState(0);
   const [messages, setMessages] = useState<ToastItem[]>([]);
   const toastTimersRef = useRef<Map<number, number>>(new Map());
@@ -233,6 +238,7 @@ export function VaultRuntimeProvider({ children, manifest, i18n, runtimeContext:
 
   const contractRuntime = useMemo(() => publicClient ? createResolvedContractRuntime({
     client: publicClient, manifest, context: runtimeContext, targetPolicy: contractTargetPolicy,
+    vaultAssembly,
     getWallet: async () => {
       if (!walletClient) throw new Error("resolved-contract/wallet-unavailable");
       const [address] = await walletClient.getAddresses();
@@ -240,7 +246,7 @@ export function VaultRuntimeProvider({ children, manifest, i18n, runtimeContext:
       return { address, chainId: await walletClient.getChainId() };
     },
     warn: (message) => console.warn(message),
-  }) : undefined, [publicClient, walletClient, manifest, runtimeContext, contractTargetPolicy]);
+  }) : undefined, [publicClient, walletClient, manifest, runtimeContext, contractTargetPolicy, vaultAssembly]);
   const currentContractRuntime = useRef(contractRuntime);
   currentContractRuntime.current = contractRuntime;
   const currentReadRuntime = useRef({ publicClient, contractRuntime });
@@ -344,7 +350,7 @@ export function VaultRuntimeProvider({ children, manifest, i18n, runtimeContext:
       // Genuine handles use their reviewed signature policy, including execute.
       // Raw requests retain the restricted NFT-account selector guard.
       if (!prepared.record) prepared.request = snapshotGenericContractWrite(prepared.request);
-      const feeOverrides = await resolveSafeContractWriteFeeOverrides(prepared.request, getGasPrice);
+      const feeOverrides = await resolveSafeContractWriteFeeOverrides(prepared.request, getGasPrice, runtimeContext.chainId);
       const checked = await contractRuntime.validate(prepared, true);
       const request = checked.request;
       const simulation = await publicClient.simulateContract({
@@ -352,9 +358,12 @@ export function VaultRuntimeProvider({ children, manifest, i18n, runtimeContext:
         functionName: request.functionName, args: request.args, value: request.value,
         blockNumber: checked.blockNumber, ...feeOverrides,
       });
+      if (checked.requiresTrueSimulation && simulation.result !== true) {
+        throw new Error("vault-assembly/approval-simulation-failed");
+      }
       const resultRequest = prepared.record ? { ...request, address: undefined, contract } : request;
       return { request: resultRequest, result: simulation.result };
-    }, [assertWalletWriteReady, getGasPrice, publicClient, contractRuntime],
+    }, [assertWalletWriteReady, getGasPrice, publicClient, contractRuntime, runtimeContext.chainId],
   );
 
   const writeContract = useCallback(
@@ -363,14 +372,17 @@ export function VaultRuntimeProvider({ children, manifest, i18n, runtimeContext:
       if (!walletClient || !publicClient || !contractRuntime) throw new Error("resolved-contract/client-unavailable");
       const prepared = contractRuntime.snapshot(input);
       if (!prepared.record) prepared.request = snapshotGenericContractWrite(prepared.request);
-      const feeOverrides = await resolveSafeContractWriteFeeOverrides(prepared.request, getGasPrice);
+      const feeOverrides = await resolveSafeContractWriteFeeOverrides(prepared.request, getGasPrice, runtimeContext.chainId);
       let checked = await contractRuntime.validate(prepared, true);
       if (prepared.record) {
-        await publicClient.simulateContract({
+        const simulation = await publicClient.simulateContract({
           account: checked.sender, address: checked.request.address!, abi: checked.request.abi!,
           functionName: checked.request.functionName, args: checked.request.args, value: checked.request.value,
           blockNumber: checked.blockNumber, ...feeOverrides,
         });
+        if (checked.requiresTrueSimulation && simulation.result !== true) {
+          throw new Error("vault-assembly/approval-simulation-failed");
+        }
         checked = await contractRuntime.validate(prepared, true, checked.sender);
       }
       await contractRuntime.assertWallet(checked.sender);
@@ -381,14 +393,14 @@ export function VaultRuntimeProvider({ children, manifest, i18n, runtimeContext:
         functionName: request.functionName, args: request.args, value: request.value, ...feeOverrides,
       });
       return hash as Address;
-    }, [assertWalletWriteReady, getGasPrice, walletClient, publicClient, contractRuntime],
+    }, [assertWalletWriteReady, getGasPrice, walletClient, publicClient, contractRuntime, runtimeContext.chainId],
   );
 
   const waitForTx = useCallback(
     async (hash: Address): Promise<TxReceipt> => {
       if (!publicClient) throw new Error("Transaction receipt requires a public client.");
-      const receipt = await publicClient.waitForTransactionReceipt({ hash });
-      return { hash, status: receipt.status === "success" ? "success" : "reverted" };
+      const receipt = await pollTransactionReceipt(publicClient, hash);
+      return { hash, status: receipt.status };
     },
     [publicClient],
   );
@@ -414,13 +426,15 @@ export function VaultRuntimeProvider({ children, manifest, i18n, runtimeContext:
     [oracleReader, runtimeContext],
   );
 
-  const fsiEndpointsRef = useRef(runtimeContext.manifest.endpoints);
+  const endpointsRef = useRef(runtimeContext.manifest.endpoints);
   const readIpfsText = useMemo(() => createIpfsTextReader(), []);
-  fsiEndpointsRef.current = runtimeContext.manifest.endpoints;
+  endpointsRef.current = runtimeContext.manifest.endpoints;
   const readFsi = useCallback(
-    <T,>(path: string, params?: Record<string, string>) => readFsiJson<T>(fsiEndpointsRef.current, path, params),
+    <T,>(path: string, params?: Record<string, string>) => readFsiJson<T>(endpointsRef.current, path, params),
     [],
   );
+
+  const binanceTokenMarket = useMemo(() => createBinanceTokenMarketSdk(() => endpointsRef.current), []);
 
   const readNftMetadata = useCallback(
     async (request: NftMetadataReadRequest): Promise<NftMetadataSnapshot> => {
@@ -546,7 +560,7 @@ export function VaultRuntimeProvider({ children, manifest, i18n, runtimeContext:
     simulateContract: async (_chainId, request) => { if (_chainId !== runtimeContext.chainId) throw new Error("Vault writes require the bound network."); return (await simulateContract(request)).result; },
     writeContract: async (_chainId, request) => { if (_chainId !== runtimeContext.chainId) throw new Error("Vault writes require the bound network."); return writeContract(request); },
     sendTransaction: async () => { throw new Error("Raw transactions require a reviewed standalone App."); },
-  }, { chainId, manifest, writableChains: [runtimeContext.chainId], i18n: i18nApi, notify, readIpfsText }), [chainRuntime, manifest, runtimeContext.chainId, i18nApi, notify, readIpfsText, simulateContract, writeContract]);
+  }, { chainId, manifest, writableChains: [runtimeContext.chainId], i18n: i18nApi, notify, readIpfsText, binanceTokenMarket }), [chainRuntime, manifest, runtimeContext.chainId, i18nApi, notify, readIpfsText, binanceTokenMarket, simulateContract, writeContract]);
 
   const sdk = useMemo<FlapVaultSdk>(
     () => ({
@@ -566,6 +580,7 @@ export function VaultRuntimeProvider({ children, manifest, i18n, runtimeContext:
       withdrawNftAccount,
       readOracle,
       readFsi,
+      ...binanceTokenMarket,
       readIpfsText,
       readNftMetadata,
       uploadImage,
@@ -574,7 +589,7 @@ export function VaultRuntimeProvider({ children, manifest, i18n, runtimeContext:
       refetchNonce: version,
       openExplorerTx,
     }),
-    [forChain, getBlockNumber, getContractEvents, getGasPrice, i18nApi, notify, openExplorerTx, resolveContract, readContract, readNftMetadata, readOracle, readFsi, readIpfsText, refetch, componentContext, simulateContract, uploadImage, uploadText, version, waitForTx, wallet, withdrawNftAccount, writeContract],
+    [forChain, getBlockNumber, getContractEvents, getGasPrice, i18nApi, notify, openExplorerTx, resolveContract, readContract, readNftMetadata, readOracle, readFsi, binanceTokenMarket, readIpfsText, refetch, componentContext, simulateContract, uploadImage, uploadText, version, waitForTx, wallet, withdrawNftAccount, writeContract],
   );
 
   return (
