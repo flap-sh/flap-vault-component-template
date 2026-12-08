@@ -1,16 +1,20 @@
-import { appOrigin, isAccount, isRequest, isSignature, message, messageHex, testChain } from "./protocol.mjs";
+import { appOrigin, isAccount, isRequest, isSignature, message, messageHex, templateOrigin, testChain } from "./protocol.mjs";
 
-const request = location.hash.slice(1);
+const params = new URLSearchParams(location.hash.slice(1));
+const request = params.get("request");
+const origin = params.get("origin");
+const expectedAccount = params.get("account");
 const opener = window.opener;
 const button = document.querySelector("button");
 const status = document.querySelector("output");
 document.querySelector("pre").textContent = message;
 
 function result(status, details = {}) {
-  opener?.postMessage({ request, status, ...details }, appOrigin);
+  opener?.postMessage({ request, status, ...details }, origin);
 }
 
-button.disabled = !opener || !isRequest(request);
+button.disabled = !opener || !isRequest(request) || ![appOrigin, templateOrigin].includes(origin) ||
+  (origin === templateOrigin && !isAccount(expectedAccount));
 button.addEventListener("click", async () => {
   button.disabled = true;
   const provider = window.ethereum;
@@ -22,6 +26,7 @@ button.addEventListener("click", async () => {
   try {
     const [account] = await provider.request({ method: "eth_requestAccounts" });
     if (!isAccount(account)) return result("unavailable");
+    if (expectedAccount && account.toLowerCase() !== expectedAccount.toLowerCase()) return result("context-changed");
 
     for (const event of ["accountsChanged", "chainChanged", "disconnect"]) provider.on(event, invalidate);
     if (await provider.request({ method: "eth_chainId" }) !== testChain) return result("wrong-chain");

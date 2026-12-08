@@ -1,4 +1,5 @@
 export const appOrigin = "http://127.0.0.1:32228";
+export const templateOrigin = "http://127.0.0.1:3000";
 export const signerOrigin = "http://localhost:32229";
 export const testChain = "0x61";
 export const message = [

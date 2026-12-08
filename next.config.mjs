@@ -1,12 +1,20 @@
+import { fileURLToPath } from "node:url";
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
   async redirects() {
     return [{ source: "/flap-taipei-drive", destination: "/flap-streets", permanent: true }];
   },
-  webpack(config) {
+  webpack(config, { dev }) {
+    const useLocalCanary = dev && process.env.FLAP_PREVIEW_INSTALLED_RUNTIME === "1";
+    const canaryAliases = useLocalCanary ? {
+      "@/src/sdk$": fileURLToPath(import.meta.resolve("@flapsdk/vault-runtime/sdk")),
+      "@/src/ui$": fileURLToPath(import.meta.resolve("@flapsdk/vault-runtime/ui")),
+    } : {};
     config.resolve.alias = {
       ...config.resolve.alias,
+      ...canaryAliases,
       "@react-native-async-storage/async-storage": false,
       "pino-pretty": false,
     };

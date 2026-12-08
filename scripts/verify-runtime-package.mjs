@@ -215,6 +215,19 @@ async function main() {
     session: { isConnected: false, isAuthenticated: false, isLoading: false, connect() {}, async signIn() {} },
     i18n: { locale: "en", t: (key) => key }, notify: {},
   };
+  if (runtimeContract.sdkFeatures?.miniAppSigning !== 1) throw new Error("The runtime must advertise Mini App signing v1.");
+  let signingSdk;
+  function SigningProbe() { signingSdk = sdkModule.useMiniAppSdk(); return null; }
+  renderToStaticMarkup(createElement(sdkModule.MiniAppRuntimeProvider, routeProps, createElement(SigningProbe)));
+  if (signingSdk.signing !== undefined) throw new Error("Signing must require explicit host opt-in.");
+  const fingerprint = "a".repeat(64);
+  renderToStaticMarkup(createElement(sdkModule.MiniAppRuntimeProvider, {
+    ...routeProps, signing: { async open() { return { status: "ready", fingerprint, signature: "private" }; } },
+  }, createElement(SigningProbe)));
+  const signingResult = await signingSdk.signing.open();
+  if (signingResult.status !== "ready" || signingResult.fingerprint !== fingerprint || "signature" in signingResult) {
+    throw new Error("The packed SDK must expose only the signing fingerprint and status.");
+  }
   function BinanceMarketProbe() {
     const sdk = sdkModule.useMiniAppSdk();
     for (const method of binanceMethods) {

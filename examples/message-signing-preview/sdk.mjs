@@ -1,14 +1,18 @@
-import { readResult, signerOrigin } from "./protocol.mjs";
+import { appOrigin, isAccount, readResult, signerOrigin, templateOrigin } from "./protocol.mjs";
 
 let pending = false;
 
 export const sdk = {
   signing: {
-    open() {
+    open(account) {
+      if (![appOrigin, templateOrigin].includes(location.origin)) return Promise.resolve({ status: "unavailable" });
+      if (location.origin === templateOrigin && !isAccount(account)) return Promise.resolve({ status: "unavailable" });
       if (pending) return Promise.resolve({ status: "busy" });
 
       const request = crypto.randomUUID();
-      const popup = window.open(`${signerOrigin}/#${request}`, "_blank", "popup");
+      const params = new URLSearchParams({ request, origin: location.origin });
+      if (account) params.set("account", account);
+      const popup = window.open(`${signerOrigin}/#${params}`, "_blank", "popup");
       if (!popup) return Promise.resolve({ status: "popup-blocked" });
 
       pending = true;
