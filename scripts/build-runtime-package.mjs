@@ -125,7 +125,7 @@ async function main() {
   const runtimeContract = {
     runtimeContractVersion: 1,
     uiFeatures: { copyButton: 1, cardImageMedia: 1 },
-    sdkFeatures: { flapWallet: 1, nftAccountWithdrawal: 1, resolvedContracts: 1, strictContractTargets: 1, hostOnlyProvider: 1, ipfsContent: 1, miniAppRouting: 1, resolvedWriteConstraints: 1, presaleApproval: 1, vaultAssembly: 1, appErc20Approval: 1, appErc20Read: 1, binanceTokenDynamicInfo: 1, binanceTokenMarketData: 1 },
+    sdkFeatures: { miniAppSigning: 1, flapWallet: 1, nftAccountWithdrawal: 1, resolvedContracts: 1, strictContractTargets: 1, hostOnlyProvider: 1, ipfsContent: 1, miniAppRouting: 1, resolvedWriteConstraints: 1, presaleApproval: 1, vaultAssembly: 1, appErc20Approval: 1, appErc20Read: 1, binanceTokenDynamicInfo: 1, binanceTokenMarketData: 1 },
     packageName: PACKAGE_NAME,
     packageVersion: packageIdentity.version,
     stableAuthoringAliases: ["@/src/sdk", "@/src/ui"],
@@ -180,6 +180,23 @@ identify the feature. Hosts inject a \`router\` into \`MiniAppRuntimeProvider\`;
 \`createMiniAppBrowserRouter\`. Old Apps need no adapter. The new hook fails
 explicitly if the host has not enabled routing. Deploy supporting hosts before
 accepting new route-dependent artifacts; source-package provenance is unchanged.
+
+## Mini App message signing
+
+Standalone Mini Apps can call the optional \`useMiniAppSdk().signing.open()\`
+from \`./sdk\` in response to a user action. The method takes no message or wallet
+parameters. The host chooses the approved message, validates the active App and
+wallet eligibility, and presents the wallet's signing request. The successful
+result contains \`status: "ready"\` and the original 65-byte \`signature\`.
+Handle all other statuses without a signature. Keep signatures out of logs and
+analytics and treat them as sensitive when they authorize an operation.
+
+The package advertises \`sdkFeatures.miniAppSigning = 1\`. Hosts opt in per
+reviewed App by supplying \`signing\` to \`MiniAppRuntimeProvider\` and enforce
+the approved identity, account, chain, and message policy. An App must handle an
+absent \`signing\` capability even when the SDK is installed. Publish the App
+through Artifact Workbench. The production host resolves its registered
+artifact by slug and applies the reviewed signing policy.
 
 ## Mini App display read batches
 

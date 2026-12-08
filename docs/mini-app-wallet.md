@@ -2,11 +2,50 @@
 
 New development supports Vault UI and Mini App v2 only. Mini App v1 is deprecated for new development; existing bound-App SDK and wallet behavior remains compatible.
 
-Vault UI and Mini App v2 use the same `@flapsdk/vault-runtime`, SDK implementation and host wallet. The shared stable **`0.1.38` is published on npm latest** (checked 2026-10-23). All historical next versions are deprecated, with downloads retained. `latest` and `next` are channels, not separate SDKs. See [main/latest release and host rollout status](main-migration.md).
+Vault UI and Mini App v2 use the same `@flapsdk/vault-runtime`, SDK implementation and host wallet. The npm `latest` and `next` tags select release channels for this package. See [main/latest release and host rollout status](main-migration.md).
 
 Existing Vault UI keeps `const sdk = useFlapSdk()` and its bound Token/Vault context. Independent Apps use `const sdk = useFlapSdk({ chainId: 56 })` from `@/src/sdk`, with no fake CA or factory binding. `useMiniAppSdk()` remains backward compatible for old App identity/session consumers; its `forChain(56)` returns the same chain API.
 
 The chain API provides `wallet`, `readContract`, `simulateContract`, `writeContract`, `resolveContract`, `waitForTx`, `getBalance`, `getGasPrice`, `getBlockNumber`, bounded `getContractEvents`, `uploadImage`, `uploadText`, `openExplorerTx` and declared-contract `sendTransaction`. Vault-specific NFT account withdrawals, resolved module policies and token-market context retain their existing bound APIs; independent identity does not invent those contexts. A wallet transaction does not require a second SIWE login. Session authentication is distinct from the connected signing wallet.
+
+## Request a host-approved message signature
+
+Standalone Mini Apps can request message signing through the optional
+`signing` property of `useMiniAppSdk()`. Call `signing.open()` from a button
+or other deliberate user action. It takes no arguments and requests a message
+signature without sending a transaction.
+
+```tsx
+const { signing } = useMiniAppSdk();
+
+async function requestSignature() {
+  if (!signing) return { status: "unavailable" as const };
+  return signing.open();
+}
+```
+
+A `ready` result includes the original 65-byte EVM signature as
+`result.signature`. Other results have a status only. Handle
+`cancelled`, `busy`, `unavailable`, `wrong-chain`, `context-changed`,
+`popup-blocked`, and `failed` with appropriate status feedback. Treat
+signatures that authorize an operation as sensitive. Keep them out of logs
+and analytics.
+
+### Host integration
+
+The runtime contract advertises `sdkFeatures.miniAppSigning = 1`. Supply a
+`MiniAppSigning` adapter to `MiniAppRuntimeProvider` only for an approved
+App. The host owns the message and approval policy. Match the reviewed App
+identity, check the active account and chain before opening the wallet, and
+discard results if that context changes before completion. The wallet must
+display the message for user confirmation. Use a distinct message domain and
+purpose for each approved use.
+
+For release, upload the source package to Artifact Workbench and use its
+regular build, review, and publication flow. The production host resolves the
+registered artifact at `/apps/{slug}`. The signing adapter is enabled
+through host policy for the reviewed App identity. A manifest declaration or
+an SDK upgrade alone does not enable signing.
 
 ## Declare reviewed transaction capabilities
 
