@@ -4,7 +4,18 @@
 
 Vault UI 与 Mini App v2 已统一在官方 `main` 维护，共用一套模板、一个 `@flapsdk/vault-runtime`、公共 UI 和宿主钱包。Vault UI 使用 `vault:*`，独立 v2 App 使用 `app:*`；manifest、身份、权限、上下文和打包证明仍各自独立。
 
-## 当前状态（2026-11-10，北京时间核对）
+## 0.1.54 模板与 npm 正式版本
+
+`0.1.54` 模板包含 [Vault 组装校验提速](releases/0.1.54.zh-CN.md)。发布源码 ZIP 或更新宿主依赖前，从 npm 获取 `latest` 的精确版本和源码提交。
+
+```bash
+npm view @flapsdk/vault-runtime@latest version gitHead dist.integrity --json
+npm view @flapsdk/vault-runtime dist-tags --json
+```
+
+2026-12-09 准备 `0.1.54` 发布时，npm `latest` 为 `0.1.53`，对应官方源码 `9df27fe87fd11373f56ea12093eaf3879fb0465b`。当时的 `next` 为 `0.1.44-next.0`，`routing` 为 `0.1.40-beta.routing.0`。
+
+## 历史状态（2026-11-10，北京时间核对）
 
 | 项目 | 状态 |
 | --- | --- |
@@ -60,11 +71,11 @@ yarn dev
 | 流程 | 源码 / npm 通道 |
 | --- | --- |
 | `vault:*` | 官方 `origin/main` / latest |
-| `app:*` | 官方 `origin/main` / latest，接受正式 `0.1.42` |
+| `app:*` | 官方 `origin/main` / latest |
 | `runtime:package` | 干净且已提交的官方 main / latest，生成的 publishConfig 显式使用 latest |
 | `runtime:package:next` | 仅在明确授权预览发布时使用官方 `origin/next` / next |
 
-使用 fork 的维护者设置 `FLAP_TEMPLATE_FRESHNESS_REF=upstream/main`，upstream 必须指向官方 Flap 仓库。App 命令拒绝预览或本地引用及 fork 远端。主 CI 与 App 验证工作流使用 latest；App 工作流运行在官方 main。通道各自检查自己的 npm tag，`next=0.1.40-next.4` 不影响正式 `0.1.42`。
+使用 fork 的维护者设置 `FLAP_TEMPLATE_FRESHNESS_REF=upstream/main`，upstream 必须指向官方 Flap 仓库。App 命令拒绝预览或本地引用及 fork 远端。主 CI 与 App 验证工作流使用 latest。App 工作流运行在官方 main。各通道检查自己的 npm tag。
 
 在官方 main 上，npm 发布前可以运行 App 检查、本地游客/已连接 E2E 和构建。App 源码 ZIP 与普通本地验证要求**精确匹配已发布 latest 版本、真实 gitHead 祖先关系及 runtime、依赖、构建、协议输入**。官方纯文档或开发工具提交可以更新并保留原身份；本地 SDK/工具改动、私有 canary 和伪造证明均不能替代发布。
 

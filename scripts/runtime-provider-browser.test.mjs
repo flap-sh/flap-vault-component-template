@@ -235,7 +235,14 @@ globalThis.testVaultAssembly=async(chainId,fullProfile=true,v13=false)=>{
   await denied('tokenSpendingUnapproved',()=>sdk.writeContract({contract:unapproved,abi:parseAbi([approvalMethod]),functionName:'approve',args:[runtimeA,50n]}));
  }
  await renderAssembly(host);
- const contract=await sdk.resolveContract('vault-assembly-v1',[]);
+ const beforeResolvers=resolverReads.length;
+ const [contract,parallelContract]=await Promise.all([
+  sdk.resolveContract('vault-assembly-v1',[]),
+  sdk.resolveContract('vault-assembly-v1',[]),
+ ]);
+ const concurrentResolverReads=resolverReads.length-beforeResolvers;
+ const repeatedContract=await sdk.resolveContract('vault-assembly-v1',[]);
+ const completedResolverReads=resolverReads.length-beforeResolvers-concurrentResolverReads;
  const abi=parseAbi(writes);
  const commit={contract,abi,functionName:'commitTapeout',args:[hex('42',32)]};
  const reveal={contract,abi,functionName:'revealTapeout',args:[a(9),[1n,2n,3n,4n,5n],hex('11',35),hex('22',32),hex('33',32)],value:approval.revealValueWei};
@@ -359,6 +366,7 @@ globalThis.testVaultAssembly=async(chainId,fullProfile=true,v13=false)=>{
  upgradeAfterSimulation=true;
  await denied('upgradedAfterSimulation',()=>sdk.writeContract(fullProfile?verify:reveal));
  return {failures,sends,runtimeA,tokenA,vaultA,user:a(9),resolverReads,receiptRequests,tokenBalance,
+  sharedResolution:{concurrentResolverReads,completedResolverReads,distinctHandles:contract!==parallelContract&&contract!==repeatedContract},
   claimReceipts,checkpointReverts,commitReceipt,revealReceipt,verifyReceipt};
 };
 const miniAppRoot = createRoot(document.getElementById('mini-app-root'));
@@ -718,6 +726,7 @@ export const getWalletClient=async()=>globalThis.env.walletClient;export const s
  assert.match(vaultAssembly.failures.manifestDigestMismatch,/artifact-not-approved/);
  assert.match(vaultAssembly.failures.componentDigestMismatch,/artifact-not-approved/);
  assert.match(vaultAssembly.failures.otherChainApproval,/approval-chain-mismatch/);
+ assert.deepEqual(vaultAssembly.sharedResolution,{concurrentResolverReads:1,completedResolverReads:1,distinctHandles:true});
  assert.ok(vaultAssembly.resolverReads.length>0);
  for(const read of vaultAssembly.resolverReads)assert.deepEqual(read,{address:vaultAssembly.vaultA,args:[]});
  const legacy=await page.evaluate(chain=>testVaultAssembly(chain,false),chainId);

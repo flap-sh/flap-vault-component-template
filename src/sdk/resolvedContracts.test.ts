@@ -56,6 +56,8 @@ test("assembly previews work read-only and writes require approval for the curre
       getChainId: async () => chainId,
       getBlockNumber: async () => 1n,
       getCode: async () => { throw new Error("fixture/reached-chain-check"); },
+      getStorageAt: async () => undefined,
+      readContract: async () => undefined,
     } as unknown as PublicClient,
     context: { chainId, factoryAddress: a(1), vaultAddress: a(2), tokenAddress: a(3) } as VaultRuntimeContext,
     manifest: manifest(chainId),

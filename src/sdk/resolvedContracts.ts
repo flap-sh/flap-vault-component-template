@@ -49,6 +49,7 @@ export function createResolvedContractRuntime(environment: Environment) {
     && binding?.nftAccountWithdrawals === undefined), "invalid-assembly-binding");
   const vaultAssemblyHost = usesVaultAssembly ? structuredClone(environment.vaultAssembly) : undefined;
   const getVaultAssembly = () => createVaultAssemblyPolicy(client, context, vaultAssemblyHost);
+  const pendingAssemblyResolutions = new Map<bigint, Promise<Address>>();
   const genericAddresses = new Set<string>();
   const add = (a: unknown) => { if (validAddress(a)) genericAddresses.add(a.toLowerCase()); };
   [context.vaultAddress, context.tokenAddress, context.factoryAddress, context.paymentToken?.address, context.host?.taxInfo?.quoteToken, context.host?.taxInfo?.dividendToken].forEach(add);
@@ -90,8 +91,21 @@ export function createResolvedContractRuntime(environment: Environment) {
     const args = structuredClone([...input]);
     requireRule(id !== VAULT_ASSEMBLY_ID || args.length === 0, "invalid-assembly-request");
     encodeFunctionData({ abi: [parsed.resolver], functionName: parsed.resolver.name, args });
-    await chain();
-    const address = await resolve(parsed, args, await getValidationBlock());
+    let address: Address;
+    if (id === VAULT_ASSEMBLY_ID) {
+      const [blockNumber] = await Promise.all([getValidationBlock(), chain()]);
+      // Coalesce concurrent handle lookups only. Every write validation,
+      // including the check after simulation, performs fresh chain reads.
+      let pending = pendingAssemblyResolutions.get(blockNumber);
+      if (!pending) {
+        pending = resolve(parsed, args, blockNumber).finally(() => pendingAssemblyResolutions.delete(blockNumber));
+        pendingAssemblyResolutions.set(blockNumber, pending);
+      }
+      address = await pending;
+    } else {
+      await chain();
+      address = await resolve(parsed, args, await getValidationBlock());
+    }
     const handle = freezeData({ id, address, args: structuredClone(args), chainId: context.chainId });
     records.set(handle, { parsed, args, address });
     return handle;
@@ -123,9 +137,19 @@ export function createResolvedContractRuntime(environment: Environment) {
   }
   async function validate(input: ReturnType<typeof snapshot>, write: boolean, expectedSender?: Address) {
     const { record, request } = input;
-    await chain();
-    const sender = write ? await wallet(expectedSender) : undefined;
-    const blockNumber = await getValidationBlock();
+    let sender: Address | undefined;
+    let blockNumber: bigint;
+    if (record?.parsed.definition.id === VAULT_ASSEMBLY_ID) {
+      [sender, blockNumber] = await Promise.all([
+        write ? wallet(expectedSender) : undefined,
+        getValidationBlock(),
+        chain(),
+      ]);
+    } else {
+      await chain();
+      sender = write ? await wallet(expectedSender) : undefined;
+      blockNumber = await getValidationBlock();
+    }
     if (!record) {
       if (write) {
         requireRule(!usesVaultAssembly, "assembly-handle-required");

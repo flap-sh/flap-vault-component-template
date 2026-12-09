@@ -4,7 +4,18 @@
 
 Vault UI and Mini App v2 are maintained together on official `main`. They share one template, one `@flapsdk/vault-runtime` package, public UI components and the host wallet. Use `vault:*` for Vault UI and `app:*` for standalone v2 Apps. Manifests, identities, permissions, contexts and package proofs remain distinct.
 
-## Current status — checked 2026-11-10 (Asia/Shanghai)
+## Template 0.1.54 and the published runtime
+
+The `0.1.54` template includes [faster Vault assembly validation](releases/0.1.54.md). Use the registry's active `latest` identity for source ZIPs and consumer updates.
+
+```bash
+npm view @flapsdk/vault-runtime@latest version gitHead dist.integrity --json
+npm view @flapsdk/vault-runtime dist-tags --json
+```
+
+When the `0.1.54` release was prepared on 2026-12-09, the published `latest` was `0.1.53` from official source `9df27fe87fd11373f56ea12093eaf3879fb0465b`. The registry returned `next=0.1.44-next.0` and `routing=0.1.40-beta.routing.0`. These values are a dated snapshot.
+
+## Historical status — checked 2026-11-10 (Asia/Shanghai)
 
 | Item | Status |
 | --- | --- |
@@ -60,11 +71,11 @@ App authors import `@/src/sdk` and `@/src/ui` from the template. Do not install 
 | Workflow | Source / npm channel |
 | --- | --- |
 | `vault:*` | Official `origin/main` / latest |
-| `app:*` | Official `origin/main` / latest; stable `0.1.42` is accepted |
+| `app:*` | Official `origin/main` / latest |
 | `runtime:package` | Clean committed official main / latest; generated publishConfig explicitly uses latest |
 | `runtime:package:next` | Explicitly authorized preview release from official `origin/next` / next |
 
-Fork maintainers select `FLAP_TEMPLATE_FRESHNESS_REF=upstream/main`, with upstream pointing to the official Flap repository. App commands reject preview/local refs and fork remotes. Main CI and the App validation workflow use latest; the App workflow runs on official main. Each release channel checks only its own npm tag, so `next=0.1.40-next.4` does not invalidate stable `0.1.42`.
+Fork maintainers select `FLAP_TEMPLATE_FRESHNESS_REF=upstream/main`, with upstream pointing to the official Flap repository. App commands reject preview/local refs and fork remotes. Main CI and the App validation workflow use latest. The App workflow runs on official main. Each release channel checks its own npm tag.
 
 App check, local guest/connected E2E and build can run before npm publication from the official main checkout. App source ZIPs and normal local verification require the **exact published latest version, real gitHead ancestry and matching runtime/dependency/build/protocol inputs**. Official documentation/authoring-only descendants can retain that identity. Local SDK/tool edits, private canaries and fabricated proof cannot.
 
