@@ -1,6 +1,6 @@
 # Versioning
 
-**Published and verified (2026-11-10 15:18:28, Asia/Shanghai).** npm `latest` is `@flapsdk/vault-runtime@0.1.42`, from clean official `main` source `686934578ec40aec418484e7c1dac1f6782d598e` after [PR #49](https://github.com/flap-sh/flap-vault-component-template/pull/49) merged. This release adds the exact BSC Testnet FSI query prefix while preserving SDK signatures, runtime contract version 1 and existing mainnet routing. The 544,455-byte public archive matches the verified release archive byte for byte. `next=0.1.40-next.4` and `routing=0.1.40-beta.routing.0` are unchanged. Consumer runtime/checker upgrades and deployment remain pending. See the [verified release record](releases/0.1.42.md).
+Check the active `latest` identity in the npm registry before packaging. See [main and npm status](main-migration.md) and the [0.1.54 release notes](releases/0.1.54.md).
 
 **Historical publication (2026-11-08, Asia/Shanghai).** npm `latest` was `@flapsdk/vault-runtime@0.1.41`, source `0cbe42b98441937692a3194db23d7c1059c43c71`. This release adds bounded public-client polling of the original transaction hash while preserving SDK signatures and runtime contract version 1. The public archive matches the verified release archive byte for byte. `next=0.1.40-next.4` and `routing=0.1.40-beta.routing.0` retain their existing identities. Receiving hosts and Workbench need exact runtime pins and coordinated deployment. See the [verified release record](releases/0.1.41.md).
 
@@ -19,7 +19,7 @@ Feature branches do not weaken that release rule. `yarn runtime:pack:canary` exi
 
 ## Stable release workflow
 
-Stable `0.1.42` is published from `686934578ec40aec418484e7c1dac1f6782d598e`; see [its verified release record](releases/0.1.42.md). The previous [0.1.41 publication](releases/0.1.41.md) retains its original source and archive identity.
+The [0.1.42 publication](releases/0.1.42.md) and [0.1.41 publication](releases/0.1.41.md) retain their original source and archive identities.
 
 The historical `0.1.38` main/latest release and host rollout are documented in
 [the release guide](releases/0.1.38.md) ([简体中文](releases/0.1.38.zh-CN.md)).
@@ -58,7 +58,7 @@ upload/gateway workflow. A successful npm publish does not upgrade deployed host
 
 ## Main source integration
 
-Vault UI and Mini App v2 share official main/latest while retaining distinct model/proof workflows. The current published npm latest is `0.1.42` with the verified source and archive recorded above. App commands, release metadata and CI use main/latest; hosts and Workbench require the exact published runtime and matching validation inputs. See [current release identity](main-migration.md) ([中文](main-migration.zh-CN.md)); historical deprecation records remain dated snapshots.
+Vault UI and Mini App v2 share official main/latest while retaining distinct model and proof workflows. App commands, release metadata and CI use main/latest. Hosts and Workbench require the exact published runtime and matching validation inputs. See [current release identity](main-migration.md) ([中文](main-migration.zh-CN.md)).
 
 ## Explicit next SDK releases
 
@@ -188,4 +188,4 @@ Use `yarn app:scaffold <slug>` and the shared `useFlapSdk({ chainId })` for revi
 
 ## Main integration and Mini App v2 releases
 
-Follow [the current publication record](releases/0.1.42.md) and [main/latest status](main-migration.md). `0.1.42` is published and verified; use its exact latest identity. Keep model-specific provenance and host/checker rollout requirements.
+Follow [main/latest status](main-migration.md) for the exact published package identity, model-specific provenance and host/checker rollout requirements.
