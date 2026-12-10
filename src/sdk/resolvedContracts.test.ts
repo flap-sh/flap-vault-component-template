@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { keccak256, parseAbi } from "viem";
+import { keccak256, padHex, parseAbi } from "viem";
 import type { PublicClient } from "viem";
 import type { Address, VaultManifest, VaultRuntimeContext } from "./types";
 import type { ManifestResolvedContract } from "./resolvedContractTypes";
 import { VAULT_ASSEMBLY_ID } from "./resolvedContractPolicy.mjs";
 import type { VaultAssemblyHostContext } from "./vaultAssembly";
+// @ts-expect-error Node runner needs the source extension.
+import { createVaultAssemblyPolicy } from "./vaultAssembly.ts";
 // @ts-expect-error Node runner needs the source extension.
 import { createResolvedContractRuntime, isEip6551Proxy } from "./resolvedContracts.ts";
 // @ts-expect-error Node runner needs the source extension.
@@ -78,6 +80,67 @@ test("assembly previews work read-only and writes require approval for the curre
   await assert.rejects(resolve(97, approved), /fixture\/reached-chain-check/);
   await assert.rejects(resolve(56, { ...approved, approval: { ...approval, chainId: 56 } }), /fixture\/reached-chain-check/);
 });
+
+test("assembly proofs overlap at one block and still reject a mismatched factory", async () => {
+  const [taxFactory, taxVault, tokenAddress, businessFactory, runtimeVault, beacon, vaultImpl, factoryImpl] =
+    Array.from({ length: 8 }, (_, index) => a(index + 1));
+  const releaseFactoryCode = Promise.withResolvers<void>();
+  const reads: { operation: string; address: Address; blockNumber: bigint }[] = [];
+  const contractReads: Record<string, Address> = {
+    businessVault: runtimeVault, businessFactory, taxFactory, taxToken: tokenAddress, taxVault, implementation: vaultImpl,
+  };
+  let factoryCodeMatches = true;
+  const client = {
+    async getCode({ address, blockNumber }: { address: Address; blockNumber: bigint }) {
+      reads.push({ operation: "getCode", address, blockNumber });
+      if (address === businessFactory) {
+        await releaseFactoryCode.promise;
+        return factoryCodeMatches ? "0x6000" : "0x6003";
+      }
+      if (address === beacon) return "0x6001";
+      if (address === vaultImpl || address === factoryImpl) return "0x6002";
+      return "0x6000";
+    },
+    async getStorageAt({ address, blockNumber }: { address: Address; blockNumber: bigint }) {
+      reads.push({ operation: "getStorageAt", address, blockNumber });
+      return padHex(address === businessFactory ? factoryImpl : beacon, { size: 32 });
+    },
+    async readContract({ address, blockNumber, functionName }: { address: Address; blockNumber: bigint; functionName: string }) {
+      reads.push({ operation: functionName, address, blockNumber });
+      return contractReads[functionName];
+    },
+  } as unknown as PublicClient;
+  const codeHash = keccak256("0x6000");
+  const implementationCodeHash = keccak256("0x6002");
+  const beaconPin = {
+    kind: "eip1967-beacon", codeHash, beacon, implementation: vaultImpl,
+    beaconCodeHash: keccak256("0x6001"), implementationCodeHash,
+  } as const;
+  const approval = {
+    chainId: 97, manifestSha256: "a".repeat(64), componentSha256: "b".repeat(64),
+    taxFactory, businessFactory, businessFactoryCode: { kind: "eip1967", codeHash, implementationCodeHash },
+    taxVaultCode: beaconPin, runtimeCode: beaconPin, revealValueWei: 1n,
+  } as const;
+  const policy = createVaultAssemblyPolicy(client, { chainId: 97, factoryAddress: taxFactory, vaultAddress: taxVault, tokenAddress } as VaultRuntimeContext, {
+    approval, verifiedManifestSha256: approval.manifestSha256, verifiedComponentSha256: approval.componentSha256,
+  });
+
+  const pending = policy.resolve(42n);
+  try {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert(reads.some((read) => read.address === businessFactory && read.operation === "getStorageAt"));
+    assert(reads.some((read) => read.address === runtimeVault && read.operation === "taxVault"));
+    assert(reads.some((read) => read.address === runtimeVault && read.operation === "getCode"));
+  } finally {
+    releaseFactoryCode.resolve();
+  }
+  assert.equal(await pending, runtimeVault);
+  assert(reads.every((read) => read.blockNumber === 42n));
+
+  factoryCodeMatches = false;
+  await assert.rejects(policy.resolve(43n), /code-hash-mismatch/);
+});
+
 const definition: ManifestResolvedContract = { id: "position", label: "nft", resolver: "function poolOf(uint256 round) view returns (address)", allow: ["function claim(uint256 amount,address to)"], read: ["function pending() view returns (uint256)"], codeHash: keccak256("0x6000"), checks: [{kind:"owner",target:"resolved"},{kind:"recipient",function:"function claim(uint256 amount,address to)",arg:1},{kind:"balance",function:"function claim(uint256 amount,address to)",amountArg:0,token:"resolved",owner:"resolved"}] };
 function fixture(custom = definition, targetPolicy: "strict" | "warn" = "strict") {
   custom = structuredClone(custom);

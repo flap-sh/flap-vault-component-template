@@ -177,12 +177,17 @@ async function verifyCode(client: PublicClient, address: Address, pin: CodePin, 
     return;
   }
 
-  requireAssembly(await matchesCode(client, address, pin.codeHash, blockNumber), "code-hash-mismatch");
   if (pin.kind === "eip1967") {
-    const implementation = await readSlotAddress(client, address, implementationSlot, blockNumber);
+    const [proxyMatches, implementation] = await Promise.all([
+      matchesCode(client, address, pin.codeHash, blockNumber),
+      readSlotAddress(client, address, implementationSlot, blockNumber),
+    ]);
+    requireAssembly(proxyMatches, "code-hash-mismatch");
     requireAssembly(implementation, "invalid-implementation");
     requireAssembly(await matchesCode(client, implementation, pin.implementationCodeHash, blockNumber), "implementation-hash-mismatch");
+    return;
   }
+  requireAssembly(await matchesCode(client, address, pin.codeHash, blockNumber), "code-hash-mismatch");
 }
 
 export function createVaultAssemblyPolicy(client: PublicClient, context: VaultRuntimeContext, host?: VaultAssemblyHostContext) {
@@ -213,21 +218,28 @@ export function createVaultAssemblyPolicy(client: PublicClient, context: VaultRu
 
   async function resolve(blockNumber: bigint) {
     const vault = { address: vaultAddress, abi: taxVaultAbi, blockNumber } as const;
-    const [boundRuntime, businessFactory, taxFactory, taxToken] = await Promise.all([
+    const runtimeBinding = Promise.all([
       client.readContract({ ...vault, functionName: "businessVault" }),
       client.readContract({ ...vault, functionName: "businessFactory" }),
       client.readContract({ ...vault, functionName: "taxFactory" }),
       client.readContract({ ...vault, functionName: "taxToken" }),
+    ]).then(async ([boundRuntime, businessFactory, taxFactory, taxToken]) => {
+      requireAssembly(isAddress(boundRuntime) && same(businessFactory, approvedFactory)
+        && same(taxFactory, factoryAddress) && same(taxToken, tokenAddress), "vault-binding-mismatch");
+      const [runtimeVault] = await Promise.all([
+        client.readContract({ address: boundRuntime, abi: runtimeAbi, functionName: "taxVault", blockNumber }),
+        verifyCode(client, boundRuntime, runtimeCode, blockNumber),
+      ]);
+      requireAssembly(same(runtimeVault, vaultAddress), "runtime-vault-mismatch");
+      return boundRuntime;
+    });
+    // Start the runtime proof as soon as its binding is known. Every proof
+    // must pass at the same block before returning the resolved address.
+    const [boundRuntime] = await Promise.all([
+      runtimeBinding,
       verifyCode(client, vaultAddress, taxVaultCode, blockNumber),
       verifyCode(client, approvedFactory, businessFactoryCode, blockNumber),
     ]);
-    requireAssembly(isAddress(boundRuntime) && same(businessFactory, approvedFactory)
-      && same(taxFactory, factoryAddress) && same(taxToken, tokenAddress), "vault-binding-mismatch");
-    const [runtimeVault] = await Promise.all([
-      client.readContract({ address: boundRuntime, abi: runtimeAbi, functionName: "taxVault", blockNumber }),
-      verifyCode(client, boundRuntime, runtimeCode, blockNumber),
-    ]);
-    requireAssembly(same(runtimeVault, vaultAddress), "runtime-vault-mismatch");
     return boundRuntime;
   }
 
