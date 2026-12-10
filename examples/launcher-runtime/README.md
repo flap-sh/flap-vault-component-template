@@ -24,7 +24,9 @@ A custom Launcher UI can provide creation and detail together, or just the detai
 
 ### Default Launcher creation form
 
-On a Flap deployment that supports the default form, open `/create/launcher` and enter your factory address. The Portal must have enabled the factory, its `factorySpecVersion()` must return `lf-v1`, and the factory must have no UI artifact bound to it. Flap uses `launcherDataSchema()` to decide which inputs to show. A factory that needs an address generated during creation should use its project's creation page.
+Flap builds the default form from `launcherDataSchema()` when the factory returns `lf-v1` from `factorySpecVersion()` and has no custom UI binding. On BNB Chain mainnet, have Flap enable the factory on the Pool Launch Portal first. On a BSC Testnet preview that supports this form, open `/create/launcher?chain=bnb-testnet&factory=<YOUR_FACTORY>` with your testnet factory address. You can test before Flap enables the factory. The app simulates creation through the Portal before asking for wallet confirmation on either chain.
+
+If the schema cannot be read or used, Flap shows the factory address and a guide link. Use an empty `fields` array only if the factory accepts empty creation data (`0x`). Use your project's creation page when your factory needs a step the default form cannot prepare, such as generating a token address.
 
 Start with the [complete BNB raise example](launcher-create-schema.example.json). The object inside `chainSchema` describes the Solidity struct that `launcherDataSchema()` returns. Give each field a unique `name`, use its `description` as the user-facing label, and set `isArray` to `false` for a single configuration struct.
 
@@ -34,10 +36,10 @@ Start with the [complete BNB raise example](launcher-create-schema.example.json)
 | Token details | `metadata` | `0` | One metadata IPFS CID as a `string`. The form collects a required logo and optional description, website, X, and Telegram. |
 | Dropdown | `select:uint16:1,5,10` | `0` | The selected value as a `uint16`. Use comma-separated, unique values that fit the declared type. |
 | BNB amount | `amount:BNB` | `18` | Wei as a `uint256`. Entering `5` encodes `5000000000000000000`. |
-| Date and time | `time` | `0` | Unix seconds as a `uint256`. The picker displays UTC. |
+| Date and time | `time` | `0` | Unix seconds as a `uint256`. The picker uses UTC and adds the UTC label when needed. |
 | Text, wallet address, or toggle | `string`, `address`, or `bool` | `0` | The corresponding Solidity type. |
 
-Set the example's `meta` field to `fieldType: "metadata"` to show the full token details form. The token name and symbol use the separate `name` and `symbol` fields.
+The example uses `metadata` for Flap's fixed set of token details. The uploaded JSON stores the image CID in `image`, the optional inputs in `description`, `website`, `twitter`, and `telegram`, and the connected wallet in `creator`. The factory's `meta` field receives the CID of that JSON. Use `image` to show just the Logo input. The token name and symbol use separate `name` and `symbol` fields. [Token metadata JSON format](https://docs.flap.sh/en/flap/v2/developers/flap-infrastructures/flap-ipfs-gateway#upload-token-metadata-and-image)
 
 Flap encodes the values in `fields` order. For this example, `_newLauncher()` must decode one struct with these types in order, `string, string, string, uint16, uint256, uint256, uint256, address, bool`. If creation requires a BNB payment, it goes in the transaction's `msg.value`. You can expose `quoteCreationFee()` to return the payment in wei so Flap can fill it in.
 

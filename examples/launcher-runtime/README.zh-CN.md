@@ -30,7 +30,9 @@ Vault UI 位于代币的税费信息页，展示 Vault 的业务数据和操作�
 
 ### 默认 Launcher 创建表单
 
-写工厂的时候，把创建页要填的字段都列在 `launcherDataSchema()` 里。在支持默认表单的 Flap 版本上，打开 `/create/launcher`，填工厂地址就能看。这个工厂要先在 Portal 启用，`factorySpecVersion()` 返回 `lf-v1`，而且没有绑定工厂 UI。需要在创建时生成合约地址的工厂，走项目自己的创建页。
+工厂的 `factorySpecVersion()` 返回 `lf-v1`，而且没有绑定自定义 UI，Flap 就会用 `launcherDataSchema()` 画默认创建表单。上 BNB Chain 主网前，请 Flap 在 Pool Launch Portal 启用工厂。想在 BSC 测试网试表单，可以直接在支持这个功能的 Preview 打开 `/create/launcher?chain=bnb-testnet&factory=<你的工厂地址>`，工厂还没启用也可以测。两条链都会先在 Portal 模拟创建，再弹钱包确认。
+
+读不到可用的 Schema 时，页面会显示工厂地址和文档链接。工厂能接收空的创建数据（`0x`）时，`fields` 可以留空。如果创建时需要默认表单做不了的步骤，比如生成代币合约地址，就用项目自己的创建页。
 
 从这份 [完整 JSON 示例](launcher-create-schema.example.json) 开始，按业务改字段。合约返回 `chainSchema` 里面的结构体。每个字段的 `name` 要唯一，`description` 填表单上给用户看的名字。一笔创建只需要一组配置时，`isArray` 填 `false`。
 
@@ -40,10 +42,10 @@ Vault UI 位于代币的税费信息页，展示 Vault 的业务数据和操作�
 | 整组代币资料 | `metadata` | `0` | Logo 必填，简介、官网、X 和 Telegram 选填。合约收到一个资料 JSON 的 IPFS CID，类型是 `string`。 |
 | 下拉框 | `select:uint16:1,5,10` | `0` | 选 `5` 就收到 `uint16` 的 `5`。选项用逗号隔开，不能重复，数值要在类型范围内。 |
 | BNB 金额 | `amount:BNB` | `18` | 填 `5` 就收到 `uint256` 的 `5000000000000000000` wei。 |
-| 日期时间 | `time` | `0` | 页面按 UTC 显示，合约用 `uint256` 收 Unix 秒。 |
+| 日期时间 | `time` | `0` | 页面按 UTC 显示，标签缺 UTC 时会自动补上。合约用 `uint256` 收 Unix 秒。 |
 | 文本、钱包地址、开关 | `string`、`address`、`bool` | `0` | 对应的 Solidity 类型。 |
 
-要显示整组代币资料，把示例里 `meta` 的 `fieldType` 填成 `metadata`。名称和简称还是分别填 `name` 和 `symbol`。
+示例用的是 `metadata`，会显示 Flap 固定的这组代币资料。上传后的 JSON 里，`image` 存图片 CID，选填项对应 `description`、`website`、`twitter`、`telegram`，`creator` 自动填当前钱包。工厂的 `meta` 收到的是这份 JSON 的 CID。只想显示 Logo 上传的话，就把 `fieldType` 改成 `image`。名称和简称还是分别填 `name` 和 `symbol`。[代币资料 JSON 格式](https://docs.flap.sh/en/flap/v2/developers/flap-infrastructures/flap-ipfs-gateway#upload-token-metadata-and-image)
 
 Flap 按 `fields` 的顺序编码。照上面的例子，`_newLauncher()` 解的是一个结构体，成员类型依次是 `string, string, string, uint16, uint256, uint256, uint256, address, bool`。创建时实际要付的 BNB 走交易的 `msg.value`。工厂可以加 `quoteCreationFee()` 返回需要付的 wei 金额，页面会自动填好。
 
