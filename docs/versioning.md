@@ -1,6 +1,6 @@
 # Versioning
 
-Check the active `latest` identity in the npm registry before packaging. See [main and npm status](main-migration.md) and the [0.1.54 release notes](releases/0.1.54.md).
+Check the active `latest` identity in the npm registry before packaging. See [main and npm status](main-migration.md) and the [0.1.55 release notes](releases/0.1.55.md).
 
 **Historical publication (2026-11-08, Asia/Shanghai).** npm `latest` was `@flapsdk/vault-runtime@0.1.41`, source `0cbe42b98441937692a3194db23d7c1059c43c71`. This release adds bounded public-client polling of the original transaction hash while preserving SDK signatures and runtime contract version 1. The public archive matches the verified release archive byte for byte. `next=0.1.40-next.4` and `routing=0.1.40-beta.routing.0` retain their existing identities. Receiving hosts and Workbench need exact runtime pins and coordinated deployment. See the [verified release record](releases/0.1.41.md).
 
