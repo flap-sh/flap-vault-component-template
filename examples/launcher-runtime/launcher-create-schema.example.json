@@ -1,0 +1,17 @@
+{
+  "chainSchema": {
+    "description": "Create a BNB raise Launcher",
+    "fields": [
+      { "name": "name", "fieldType": "string", "description": "Token name", "decimals": 0 },
+      { "name": "symbol", "fieldType": "string", "description": "Token symbol", "decimals": 0 },
+      { "name": "meta", "fieldType": "metadata", "description": "Token details", "decimals": 0 },
+      { "name": "maxMintsPerWallet", "fieldType": "select:uint16:1,5,10", "description": "Maximum mints per wallet", "decimals": 0 },
+      { "name": "targetRaise", "fieldType": "amount:BNB", "description": "Raise target", "decimals": 18 },
+      { "name": "startsAt", "fieldType": "time", "description": "Start time", "decimals": 0 },
+      { "name": "endsAt", "fieldType": "time", "description": "End time", "decimals": 0 },
+      { "name": "recipient", "fieldType": "address", "description": "Recipient wallet", "decimals": 0 },
+      { "name": "allowlistOnly", "fieldType": "bool", "description": "Allowlisted wallets only", "decimals": 0 }
+    ],
+    "isArray": false
+  }
+}
