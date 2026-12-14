@@ -9,7 +9,7 @@
 | 接入场景 | 需要开发什么 |
 | --- | --- |
 | **独立 Mini App v2** | 在 `/apps/<slug>` 或应用子路由实现项目的创建、认购、领取和退款等适用操作。需要从 Flap 的 Launch Pages、分享链接等入口进入项目时，另交一个轻量的 `Launcher` 详情组件。它可以展示发行状态，也可以在解析到目标项目后自动跳到 Mini App。用户在 Mini App 完成操作。 [Mini App 开发指南](../../docs/from-zero-mini-app.zh-CN.md) · [自动跳转](#从-launcher-详情跳转到站内页面) |
-| **用户可复用的 Launcher 工厂** | 如果用户要在 Flap 输入工厂地址、配置并创建自己的 Launcher，实现 `LauncherConfig` 和 `Launcher`。创建页负责填写参数、核对和确认创建，详情页负责显示进度和发行结果，并提供合约支持的参与操作。需要发行后自定义收益、领取等 Vault 面板时，再交付配套 Vault UI。 [创建与详情](#预览创建表单和详情) · [Vault UI](#开发自己的-vault-ui) |
+| **用户可复用的 Launcher 工厂** | 工厂没绑定 UI 且满足接入条件时，可以用 [Flap 默认创建表单](#默认-launcher-创建表单)。项目要自己做创建和详情，就实现 `LauncherConfig` 和 `Launcher`。需要自定义收益、领取等 Vault 面板时，再交付配套 Vault UI。 [自定义创建与详情](#预览创建表单和详情) · [Vault UI](#开发自己的-vault-ui) |
 | **项目方一次性创建 Launcher** | 用项目授权钱包运行脚本，将工厂配置编码后通过 `Portal.newLauncher` 在测试网创建实例。用户入口只需要 `Launcher` 详情页。在详情内实现认购或 Mint、发行后领取、退款等合约支持的操作。如果项目已有 Mini App，也可由详情跳转过去，把操作集中在应用内。 [详情接入](#开发只读-launcher-详情) · [详情交易验收](#在测试网验证创建和参与交易) |
 
 Vault UI 位于代币的税费信息页，展示 Vault 的业务数据和操作。只做该面板时，走 Vault UI 开发流程。Mini App 与用于导流的 Launcher 各自打包。Launcher 页内的真实交易需要在支持该能力的 BSC 测试网 Preview 上验收。
@@ -18,7 +18,7 @@ Vault UI 位于代币的税费信息页，展示 Vault 的业务数据和操作�
 
 ## UI
 
-建池发行（Pool Launch）使用 Launcher 配置发行和管理发行过程。Launcher 工厂可通过 `launcherDataSchema()` 提供配置字段。默认展示读取 Launcher 实例的 `description()` JSON。发行机制包含 Vault 时，可用 Vault 实例的 `vaultUISchema()` 描述操作和数据，并用 Vault 工厂的 `vaultDataSchema()` 描述创建参数。[Pool Launch 合约开发指南](https://docs.utter.cash/en/flap/v2/developers/pool-launch/build-on-pool-launch#2-ui)
+建池发行（Pool Launch）使用 Launcher 配置发行和管理发行过程。Launcher 工厂可通过 `launcherDataSchema()` 提供配置字段。默认展示读取 Launcher 实例的 `description()` JSON。发行机制包含 Vault 时，可用 Vault 实例的 `vaultUISchema()` 描述操作和数据，并用 Vault 工厂的 `vaultDataSchema()` 描述创建参数。[Launcher 工厂接口](https://docs.flap.sh/en/flap/v2/developers/pool-launch/build-on-pool-launch#launcher-factory-interface)
 
 | 界面 | 组件 | 职责 |
 | --- | --- | --- |
@@ -27,6 +27,27 @@ Vault UI 位于代币的税费信息页，展示 Vault 的业务数据和操作�
 | 配套 Vault | Vault `Component.tsx` | 从代币的税费信息页展示 Vault 数据，通过 Vault SDK 提供对应的操作。 |
 
 自定义 Launcher 可以同时提供发行配置和详情，也可以只提供详情。项目可以从发行配置跳转到自己的 Mini App，由 Mini App 承接创建交易。发行完成后，详情可按实际发行的代币地址提供交易页和适用的 Vault 入口。
+
+### 默认 Launcher 创建表单
+
+工厂的 `factorySpecVersion()` 返回 `lf-v1`，而且没有绑定自定义 UI，Flap 就会用 `launcherDataSchema()` 画默认创建表单。上 BNB Chain 主网前，请 Flap 在 Pool Launch Portal 启用工厂。想在 BSC 测试网试表单，可以直接在支持这个功能的 Preview 打开 `/create/launcher?chain=bnb-testnet&factory=<你的工厂地址>`，工厂还没启用也可以测。两条链都会先在 Portal 模拟创建，再弹钱包确认。
+
+读不到可用的 Schema 时，页面会显示工厂地址和文档链接。工厂能接收空的创建数据（`0x`）时，`fields` 可以留空。如果创建时需要默认表单做不了的步骤，比如生成代币合约地址，就用项目自己的创建页。
+
+从这份 [完整 JSON 示例](launcher-create-schema.example.json) 开始，按业务改字段。合约返回 `chainSchema` 里面的结构体。每个字段的 `name` 要唯一，`description` 填表单上给用户看的名字。一笔创建只需要一组配置时，`isArray` 填 `false`。
+
+| 想显示什么 | `fieldType` 怎么填 | `decimals` | 合约收到什么 |
+| --- | --- | --- | --- |
+| Logo 上传 | `image` | `0` | 页面负责上传和预览，合约收到代币资料的 IPFS CID，类型是 `string`。 |
+| 整组代币资料 | `metadata` | `0` | Logo 必填，简介、官网、X 和 Telegram 选填。合约收到一个资料 JSON 的 IPFS CID，类型是 `string`。 |
+| 下拉框 | `select:uint16:1,5,10` | `0` | 选 `5` 就收到 `uint16` 的 `5`。选项用逗号隔开，不能重复，数值要在类型范围内。 |
+| BNB 金额 | `amount:BNB` | `18` | 填 `5` 就收到 `uint256` 的 `5000000000000000000` wei。 |
+| 日期时间 | `time` | `0` | 页面按 UTC 显示，标签缺 UTC 时会自动补上。合约用 `uint256` 收 Unix 秒。 |
+| 文本、钱包地址、开关 | `string`、`address`、`bool` | `0` | 对应的 Solidity 类型。 |
+
+示例用的是 `metadata`，会显示 Flap 固定的这组代币资料。上传后的 JSON 里，`image` 存图片 CID，选填项对应 `description`、`website`、`twitter`、`telegram`，`creator` 自动填当前钱包。工厂的 `meta` 收到的是这份 JSON 的 CID。只想显示 Logo 上传的话，就把 `fieldType` 改成 `image`。名称和简称还是分别填 `name` 和 `symbol`。[代币资料 JSON 格式](https://docs.flap.sh/en/flap/v2/developers/flap-infrastructures/flap-ipfs-gateway#upload-token-metadata-and-image)
+
+Flap 按 `fields` 的顺序编码。照上面的例子，`_newLauncher()` 解的是一个结构体，成员类型依次是 `string, string, string, uint16, uint256, uint256, uint256, address, bool`。创建时实际要付的 BNB 走交易的 `msg.value`。工厂可以加 `quoteCreationFee()` 返回需要付的 wei 金额，页面会自动填好。
 
 ## 开发自己的 Vault UI
 
