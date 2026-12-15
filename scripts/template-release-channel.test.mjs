@@ -194,6 +194,7 @@ test("stable App packaging retains the published identity after the Launcher exa
   repo.write("examples/launcher-local/demo/Component.tsx", "export default () => null;\n");
   repo.write("examples/launcher-runtime/demo/manifest.json", "{}\n");
   repo.write("examples/launcher-runtime/launcher-demo.svg", "<svg/>\n");
+  repo.write("examples/launcher-runtime/launcher-create-schema.example.json", '{"chainSchema":{"description":"Launcher guide example","fields":[],"isArray":false}}\n');
   repo.write("package.json", JSON.stringify(repo.launcherPackage));
   assert.throws(() => assertPublishedRuntimeIdentity(repo.identity()), /Restore local runtime\/tool edits/);
   repo.commit("add Launcher authoring examples and checks");
@@ -222,12 +223,18 @@ for (const [description, change] of [
   });
 }
 
-test("the Launcher exception excludes declarations and other example directories", (t) => {
+test("the Launcher exception excludes declarations, unrelated JSON and other example directories", (t) => {
   const repo = stableLauncherRepository(t);
   repo.write("examples/launcher-runtime/global.d.ts", "declare const example: string;\n");
+  repo.write("examples/launcher-runtime/demo/launcher-create-schema.example.json", "{}\n");
   repo.write("examples/other/demo/Component.tsx", "export default () => null;\n");
   repo.commit("add files outside the Launcher example boundary");
-  assert.throws(() => assertPublishedRuntimeIdentity(repo.identity()), /examples\/launcher-runtime\/global\.d\.ts, examples\/other\/demo\/Component\.tsx/);
+  assert.throws(() => assertPublishedRuntimeIdentity(repo.identity()), (error) => {
+    assert.match(error.message, /examples\/launcher-runtime\/demo\/launcher-create-schema\.example\.json/);
+    assert.match(error.message, /examples\/launcher-runtime\/global\.d\.ts/);
+    assert.match(error.message, /examples\/other\/demo\/Component\.tsx/);
+    return true;
+  });
 });
 
 test("routing requires explicit separate App/runtime workflows and the official ref", (t) => {

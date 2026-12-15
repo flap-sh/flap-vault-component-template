@@ -150,7 +150,7 @@ export function assertPublishedRuntimeIdentity({ localVersion, publishedVersion,
   const runtimeChanges = committed.filter((file) => {
     if (isAuthoringOnly(file)) return false;
     if (channel !== "latest") return true;
-    if (LAUNCHER_EXAMPLE_FILE.test(file)) return false;
+    if (file === "examples/launcher-runtime/launcher-create-schema.example.json" || LAUNCHER_EXAMPLE_FILE.test(file)) return false;
     return file !== "package.json" || !hasOnlyLauncherScriptChanges(git, publishedHead, head);
   });
   if (runtimeChanges.length) {
