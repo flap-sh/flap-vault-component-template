@@ -97,7 +97,9 @@ See [SDK FSI queries](docs/sdk.md) for usage and runtime rollout requirements.
 
 ### taxed.fun subdomain query exception
 
-All HTTPS `taxed.fun` subdomains, including multi-level subdomains, support fixed-host/path native `fetch` with encoded dynamic query values. Declare the concrete origin/path without a fixed query in `manifest.endpoints` for dynamic requests; use literal GET/omit/error/no-referrer options and the global `encodeURIComponent` for every query interpolation. Root `taxed.fun`, lookalike hosts, dynamic hosts/paths/keys, credentials, alternate ports, fragments and path traversal are outside this exception. Do not reassign the global encoder in any artifact source module. Keep endpoint review warnings; media/navigation/frame permissions and `sdk.readFsi` routing are unchanged. Deploy matching template and Workbench checkers. See [taxed.fun queries](docs/taxed-endpoints.md).
+All HTTPS `taxed.fun` subdomains, including multi-level subdomains, support fixed-host/path native `fetch` with encoded dynamic query values. Declare the concrete origin/path without a fixed query in `manifest.endpoints` for dynamic requests. Use the global `encodeURIComponent` for every query interpolation. Static and templated requests require literal GET/omit/error options and `referrerPolicy: "no-referrer"` by default. Root `taxed.fun`, lookalike hosts, dynamic hosts/paths/keys, credentials, alternate ports, fragments and path traversal are outside this exception. Do not reassign the global encoder in any artifact source module. Keep endpoint review warnings; media/navigation/frame permissions and `sdk.readFsi` routing are unchanged. Deploy matching template and Workbench checkers. See [taxed.fun queries](docs/taxed-endpoints.md).
+
+Only requests to the literal `https://quotes.taxed.fun/v2/curve-signature` may also use `referrerPolicy: "origin"`. Match the URL exactly before the query string. Explicit ports, subpaths, escapes and dot segments do not qualify. Query restrictions and the ban on custom headers still apply. Passing validation does not guarantee approval or service availability.
 
 ### Controlled dynamic IPFS content
 

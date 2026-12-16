@@ -36,6 +36,59 @@ export default function Component() {
   };
 }
 
+const CURVE_SIGNATURE = "https://quotes.taxed.fun/v2/curve-signature";
+const ORIGIN_OPTIONS = SAFE_OPTIONS.replace('"no-referrer"', '"origin"');
+
+test("CurveAuth allows origin or no-referrer and keeps endpoint review for fixed and encoded queries", (t) => {
+  const check = fixture(t);
+  const exact = CURVE_SIGNATURE + "?chain_id=56&quote_token=SNOW";
+  const dynamic = '`' + CURVE_SIGNATURE + '?chain_id=56&quote_token=${encodeURIComponent(sdk.context.tokenAddress)}`';
+  for (const [target, declaration] of [[JSON.stringify(exact), exact], [dynamic, CURVE_SIGNATURE]]) {
+    for (const options of [SAFE_OPTIONS, ORIGIN_OPTIONS, ORIGIN_OPTIONS.slice(0, -2) + ', cache: "no-store" }']) {
+      const result = check(`void fetch(${target}, ${options});`, declaration);
+      assert.deepEqual(network(result), []);
+      const review = result.review.externalEndpoints.find((item) => item.source === "fetch");
+      assert.equal(review.pathname, "/v2/curve-signature");
+      assert.equal(review.dynamicQuery, target === dynamic);
+      assert(result.issues.some((item) => item.ruleId === "manual-review/external-endpoint" && item.severity === "warning"));
+    }
+  }
+  for (const [target, declaration] of [[dynamic, exact], [JSON.stringify(exact), exact + "2"], [dynamic, null]]) {
+    assert(network(check(`void fetch(${target}, ${ORIGIN_OPTIONS});`, declaration)).some((item) => item.ruleId === "endpoint-policy/direct-fetch"));
+  }
+});
+
+test("origin does not extend to neighboring paths, other hosts, or alternate URL spellings", (t) => {
+  const check = fixture(t);
+  for (const endpoint of [
+    CURVE_SIGNATURE + "/", CURVE_SIGNATURE + "/child", CURVE_SIGNATURE + "-other",
+    "https://quotes.taxed.fun/v2/other", "https://quotes.taxed.fun/v2/%63urve-signature",
+    "https://quotes.taxed.fun:443/v2/curve-signature", "https://sub.quotes.taxed.fun/v2/curve-signature",
+    "https://other.taxed.fun/v2/curve-signature", "https://fsi.taxed.fun/fsi/v1/curve-signature",
+  ]) {
+    for (const target of [JSON.stringify(endpoint), '`' + endpoint + '?chain_id=${encodeURIComponent("56")}`']) {
+      const result = check(`void fetch(${target}, ${ORIGIN_OPTIONS});`, endpoint);
+      assert(network(result).some((item) => item.ruleId === "endpoint-policy/direct-fetch"), target);
+    }
+  }
+});
+
+test("CurveAuth origin preserves literal GET options and encoded query requirements", (t) => {
+  const check = fixture(t);
+  for (const options of [
+    ORIGIN_OPTIONS.replace('"GET"', '"POST"'), ORIGIN_OPTIONS.replace('"omit"', '"include"'),
+    ORIGIN_OPTIONS.replace('"error"', '"follow"'), ORIGIN_OPTIONS.replace('"origin"', '"unsafe-url"'),
+    ORIGIN_OPTIONS.replace('"origin"', 'policy'), ORIGIN_OPTIONS.replace('"origin"', '"origin", referrerPolicy: "no-referrer"'),
+    ORIGIN_OPTIONS.slice(0, -2) + ', headers: { Referer: "test" } }',
+    ORIGIN_OPTIONS.slice(0, -2) + ', body: "data" }',
+  ]) {
+    const result = check(`void fetch("${CURVE_SIGNATURE}", ${options});`, CURVE_SIGNATURE);
+    assert(network(result).some((item) => item.ruleId === "endpoint-policy/direct-fetch"), options);
+  }
+  const raw = '`' + CURVE_SIGNATURE + '?quote_token=${sdk.context.tokenAddress}`';
+  assert(network(check(`void fetch(${raw}, ${ORIGIN_OPTIONS});`, CURVE_SIGNATURE)).some((item) => item.ruleId === "endpoint-policy/direct-fetch"));
+});
+
 test("all taxed.fun subdomains accept fixed-path encoded queries and retain review evidence", (t) => {
   const check = fixture(t);
   for (const endpoint of [ENDPOINT, "https://api.gc.taxed.fun/api", "https://future-service.taxed.fun", "https://GC.TAXED.FUN:443/api"]) {

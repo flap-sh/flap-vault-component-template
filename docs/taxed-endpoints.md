@@ -17,12 +17,40 @@ Artifact source must not reassign this global encoder, including in imported
 modules; local bindings cannot stand in for the global encoder.
 Both static and templated requests require a literal options object containing
 `method: "GET"`, `credentials: "omit"`, `redirect: "error"`, and
-`referrerPolicy: "no-referrer"`. Optional `cache: "no-store"` is allowed.
+an explicit `referrerPolicy`. Use `"no-referrer"` for all endpoints except
+where the CurveAuth option below applies. Optional `cache: "no-store"` is allowed.
 Variables, spreads, duplicate/computed keys, headers, bodies, and option
 overrides are blocked.
 
-The following example illustrates syntax only; use the actual API's path and
-parameters. It does not establish that the example URL serves an API.
+Only the literal `https://quotes.taxed.fun/v2/curve-signature` accepts
+both `referrerPolicy: "no-referrer"` and `referrerPolicy: "origin"`.
+The latter lets the browser send the page origin in the Referer header.
+Use the exact URL before the query string. Explicit ports (including `:443`),
+subpaths, trailing slashes, escapes, and dot segments do not qualify.
+The same declaration and query rules apply. Never set a Referer header manually.
+
+For a CurveAuth request, declare the endpoint in `manifest.json` without a query.
+
+```json
+{ "endpoints": "https://quotes.taxed.fun/v2/curve-signature" }
+```
+
+Use the target chain ID and quote token address in the request.
+
+```tsx
+const response = await fetch(
+  `https://quotes.taxed.fun/v2/curve-signature?chain_id=${encodeURIComponent(chainId)}&quote_token=${encodeURIComponent(quoteToken)}`,
+  {
+    method: "GET",
+    credentials: "omit",
+    redirect: "error",
+    referrerPolicy: "origin",
+    cache: "no-store",
+  },
+);
+```
+
+Other endpoints still require `"no-referrer"`, as in this example.
 
 ```json
 { "endpoints": "https://gc.taxed.fun" }

@@ -1,5 +1,6 @@
 // Platform-owned native-fetch query exception; manifest declarations remain mandatory.
 const subdomainSuffix = ".taxed.fun";
+const curveSignatureEndpoint = "https://quotes.taxed.fun/v2/curve-signature";
 const encodedPathSyntax = /%(?:2e|2f|5c|25|0[0-9a-f]|1[0-9a-f]|20|7f)/i;
 const hasDotSegment = (path) => path.split("/").some((part) => part === "." || part === "..");
 
@@ -112,10 +113,14 @@ export function taxedFetchSafetyIssue(target, init, staticTarget, ts, isGlobalEn
   }
   if (!isTaxedQueryUrl(shape)) return "taxed.fun fetch requires a valid HTTPS subdomain URL without credentials, alternate ports, traversal, encoded path syntax or fragments.";
 
+  // Match the literal endpoint, not a manifest prefix or a normalized URL alias.
+  const referrerPolicies = shape.split("?", 1)[0] === curveSignatureEndpoint
+    ? ["no-referrer", "origin"] : ["no-referrer"];
+  const required = { method: ["GET"], credentials: ["omit"], redirect: ["error"], referrerPolicy: referrerPolicies };
+  const allowed = { ...required, cache: ["no-store"] };
+  const optionsHint = `method GET, credentials omit, redirect error and referrerPolicy ${referrerPolicies.join(" or ")}`;
   init = unwrap(init, ts);
-  if (!init || !ts.isObjectLiteralExpression(init)) return "taxed.fun fetch requires a literal options object with method GET, credentials omit, redirect error and referrerPolicy no-referrer.";
-  const required = { method: "GET", credentials: "omit", redirect: "error", referrerPolicy: "no-referrer" };
-  const allowed = { ...required, cache: "no-store" };
+  if (!init || !ts.isObjectLiteralExpression(init)) return `taxed.fun fetch requires a literal options object with ${optionsHint}.`;
   const seen = new Set();
   for (const property of init.properties) {
     if (!ts.isPropertyAssignment(property) || (!ts.isIdentifier(property.name) && !ts.isStringLiteral(property.name))) {
@@ -124,11 +129,11 @@ export function taxedFetchSafetyIssue(target, init, staticTarget, ts, isGlobalEn
     const key = property.name.text;
     const value = unwrap(property.initializer, ts);
     if (seen.has(key) || !Object.hasOwn(allowed, key) ||
-        (!ts.isStringLiteral(value) && !ts.isNoSubstitutionTemplateLiteral(value)) || value.text !== allowed[key]) {
-      return "taxed.fun fetch permits only GET, credentials omit, redirect error, referrerPolicy no-referrer and optional cache no-store; body, headers and overrides are not allowed.";
+        (!ts.isStringLiteral(value) && !ts.isNoSubstitutionTemplateLiteral(value)) || !allowed[key].includes(value.text)) {
+      return `taxed.fun fetch permits only ${optionsHint} and optional cache no-store. Bodies, headers and overrides are not allowed.`;
     }
     seen.add(key);
   }
-  if (Object.keys(required).some((key) => !seen.has(key))) return "taxed.fun fetch must explicitly set method GET, credentials omit, redirect error and referrerPolicy no-referrer.";
+  if (Object.keys(required).some((key) => !seen.has(key))) return `taxed.fun fetch must explicitly set ${optionsHint}.`;
   return null;
 }
