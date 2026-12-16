@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { keccak256, padHex, parseAbi } from "viem";
+import { concatHex, keccak256, padHex, parseAbi } from "viem";
 import type { PublicClient } from "viem";
 import type { Address, VaultManifest, VaultRuntimeContext } from "./types";
 import type { ManifestResolvedContract } from "./resolvedContractTypes";
@@ -8,6 +8,8 @@ import { VAULT_ASSEMBLY_ID } from "./resolvedContractPolicy.mjs";
 import type { VaultAssemblyHostContext } from "./vaultAssembly";
 // @ts-expect-error Node runner needs the source extension.
 import { createVaultAssemblyPolicy } from "./vaultAssembly.ts";
+// @ts-expect-error Node runner needs the source extension.
+import { createAssemblyCodeReader } from "./vaultAssemblyCode.ts";
 // @ts-expect-error Node runner needs the source extension.
 import { createResolvedContractRuntime, isEip6551Proxy } from "./resolvedContracts.ts";
 // @ts-expect-error Node runner needs the source extension.
@@ -58,8 +60,14 @@ test("assembly previews work read-only and writes require approval for the curre
       getChainId: async () => chainId,
       getBlockNumber: async () => 1n,
       getCode: async () => { throw new Error("fixture/reached-chain-check"); },
-      getStorageAt: async () => undefined,
-      readContract: async () => undefined,
+      // Keep the other parallel checks valid so only getCode rejects.
+      getStorageAt: async () => padHex(a(6), { size: 32 }),
+      readContract: async ({ functionName }: { functionName: string }) => {
+        const reads: Record<string, Address> = {
+          businessVault: a(5), businessFactory: a(4), taxFactory: a(1), taxToken: a(3), taxVault: a(2), implementation: a(7),
+        };
+        return reads[functionName];
+      },
     } as unknown as PublicClient,
     context: { chainId, factoryAddress: a(1), vaultAddress: a(2), tokenAddress: a(3) } as VaultRuntimeContext,
     manifest: manifest(chainId),
@@ -139,6 +147,188 @@ test("assembly proofs overlap at one block and still reject a mismatched factory
 
   factoryCodeMatches = false;
   await assert.rejects(policy.resolve(43n), /code-hash-mismatch/);
+});
+
+test("code hashes are batched by block and address only until dispatch", async () => {
+  const first = ("0xef" + "11".repeat(31)) as Address, second = keccak256("0x6001");
+  const calls: { data: Address; blockNumber: bigint; batch: boolean }[] = [];
+  const hold = Promise.withResolvers<void>();
+  const read = createAssemblyCodeReader({
+    call: async (request: typeof calls[number]) => {
+      calls.push(request);
+      if (calls.length === 1) {
+        await hold.promise;
+        return { data: concatHex(["0x00", first, second]) };
+      }
+      return { data: concatHex(["0x00", second]) };
+    },
+  } as unknown as PublicClient);
+  const initial = Promise.all([read(a(10), 10n), read(a(11), 10n), read(a(10), 10n)]);
+  const other = read(a(10), 11n);
+  assert.equal(await other, second);
+  assert.equal(await read(a(10), 10n), second);
+  hold.resolve();
+  assert.deepEqual(await initial, [first, second, first]);
+  assert.deepEqual(calls.map(c => c.blockNumber), [10n, 11n, 10n]);
+  assert.deepEqual(calls[0], {
+    data: `0x73${a(10).slice(2)}3f6100015273${a(11).slice(2)}3f610021526100416000f3`,
+    blockNumber: 10n, batch: false,
+  });
+  assert.equal(await read(a(10), 10n), second);
+  assert.equal(calls.length, 4);
+});
+
+test("unavailable creation calls fall back to pinned bytecode reads without reusing proofs", async () => {
+  for (const missing of ["unsupported", "empty", "undefined"]) {
+    let probes = 0;
+    const reads: bigint[] = [];
+    const read = createAssemblyCodeReader({
+      call: async () => {
+        probes++;
+        if (missing === "unsupported") throw new Error("method unavailable");
+        return { data: missing === "empty" ? "0x" : undefined };
+      },
+      getCode: async ({ blockNumber }: { blockNumber: bigint }) => {
+        reads.push(blockNumber);
+        if (blockNumber === 22n) throw new Error("RPC offline");
+        return blockNumber === 21n ? "0x" : "0x6000";
+      },
+    } as unknown as PublicClient);
+    assert.deepEqual(await Promise.all([read(a(1), 20n), read(a(2), 20n)]), [keccak256("0x6000"), keccak256("0x6000")]);
+    assert.equal(await read(a(1), 21n), undefined);
+    await assert.rejects(read(a(1), 22n), /RPC offline/);
+    assert.deepEqual(reads, [20n, 20n, 21n, 22n]);
+    assert.equal(probes, 1);
+  }
+});
+
+test("slow hash queries cannot overwrite the same-block fallback result", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const late = Promise.withResolvers<{ data: Address }>();
+  const read = createAssemblyCodeReader({
+    call: () => late.promise,
+    getCode: async ({ blockNumber }: { blockNumber: bigint }) => {
+      assert.equal(blockNumber, 80n);
+      return "0x6000";
+    },
+  } as unknown as PublicClient);
+  const result = read(a(3), 80n);
+  await Promise.resolve();
+  t.mock.timers.tick(1500);
+  assert.equal(await result, keccak256("0x6000"));
+  late.resolve({ data: concatHex(["0x00", keccak256("0x6001")]) });
+  assert.equal(await read(a(3), 80n), keccak256("0x6000"));
+  t.mock.timers.tick(30_000);
+  assert.equal(await read(a(3), 81n), keccak256("0x6001"));
+});
+
+test("malformed hashes, missing accounts and empty code cannot pass as valid code", async () => {
+  let fallback = 0, calls = 0;
+  let data = "0x01";
+  const read = createAssemblyCodeReader({
+    call: async () => { calls++; return { data }; },
+    getCode: async () => { fallback++; return "0x6000"; },
+  } as unknown as PublicClient);
+  await assert.rejects(read("0x1234", 20n), /invalid-code-target/);
+  await assert.rejects(read(a(0), 20n), /invalid-code-target/);
+  assert.equal(calls, 0);
+  for (data of ["0x01", "0x00" + "ff".repeat(64), "0x00" + "zz".repeat(32), "0x01" + "ff".repeat(32)]) {
+    await assert.rejects(read(a(1), 20n), /invalid-code-hashes/);
+  }
+  for (data of ["0x00" + "00".repeat(32), concatHex(["0x00", keccak256("0x")])]) assert.equal(await read(a(1), 20n), undefined);
+  assert.equal(fallback, 0);
+});
+
+test("assembly write overlaps token checks and a full fresh proof without trusting prior addresses", async () => {
+  const [taxFactory, taxVault, token, factory, runtimeVault, beacon, vaultImpl, factoryImpl, user, nextImpl] =
+    Array.from({ length: 10 }, (_, i) => a(i + 1));
+  const pin = { kind: "immutable", codeHash: keccak256("0x6000") } as const;
+  const implementationCodeHash = keccak256("0x6002");
+  const beaconPin = {
+    kind: "eip1967-beacon", codeHash: pin.codeHash, beacon, implementation: vaultImpl,
+    beaconCodeHash: keccak256("0x6001"), implementationCodeHash,
+  } as const;
+  const approval = {
+    chainId: 56, manifestSha256: "a".repeat(64), componentSha256: "b".repeat(64),
+    taxFactory, businessFactory: factory,
+    businessFactoryCode: { kind: "eip1967", codeHash: pin.codeHash, implementationCodeHash },
+    taxVaultCode: beaconPin, runtimeCode: beaconPin, revealValueWei: 1n,
+    tokenSpending: { tokenCode: pin, maxApprovalWei: 100n },
+  } as const;
+  const create = "function createFarm(string name,uint256 expectedBurnCost,string logoCID) returns (uint256)";
+  const allow = [
+    "function commitTapeout(bytes32 commitment)",
+    "function revealTapeout(address receiver,uint256[5] sortedIds,bytes netlist,bytes32 userNonce,bytes32 salt) payable returns (uint256 minerId)",
+    "function approve(address spender,uint256 amount) returns (bool)", create,
+  ];
+  const manifest = { artifactId: "test", match: { bindings: [{ chainId: 56, factoryAddress: taxFactory,
+    resolvedContracts: [{ id: VAULT_ASSEMBLY_ID, label: "vault", resolver: "function businessVault() view returns (address)", allow }],
+  }] } } as VaultManifest;
+  let block = 50n, factoryTarget = factoryImpl, allowance = 50n, bound = runtimeVault;
+  const gate = Promise.withResolvers<void>();
+  const calls: string[] = [];
+  const client = {
+    getChainId: async () => 56,
+    getBlockNumber: async (options: { cacheTime: number }) => { assert.equal(options.cacheTime, 0); return block; },
+    async getCode({ address, blockNumber }: { address: Address; blockNumber: bigint }) {
+      assert.equal(blockNumber, block);
+      calls.push("code:" + address);
+      if (address === vaultImpl || address === factoryImpl) return "0x6002";
+      return address === beacon ? "0x6001" : "0x6000";
+    },
+    async getStorageAt({ address, blockNumber }: { address: Address; blockNumber: bigint }) {
+      assert.equal(blockNumber, block);
+      if (address === factory && blockNumber === 51n) await gate.promise;
+      return padHex(address === factory ? factoryTarget : beacon, { size: 32 });
+    },
+    async readContract({ functionName, blockNumber }: { functionName: string; blockNumber: bigint }) {
+      assert.equal(blockNumber, block);
+      calls.push(functionName);
+      if (blockNumber === 51n && ["businessVault", "runtimeState"].includes(functionName)) await gate.promise;
+      const reads: Record<string, unknown> = { businessVault: bound, businessFactory: factory, taxFactory, taxToken: token,
+        taxVault, implementation: vaultImpl, runtimeState: { token }, allowance };
+      return reads[functionName];
+    },
+  } as unknown as PublicClient;
+  const rt = createResolvedContractRuntime({
+    manifest, client, context: { chainId: 56, factoryAddress: taxFactory, vaultAddress: taxVault, tokenAddress: token } as VaultRuntimeContext,
+    getWallet: async () => ({ address: user, chainId: 56 }),
+    vaultAssembly: { approval, verifiedManifestSha256: approval.manifestSha256, verifiedComponentSha256: approval.componentSha256 },
+  });
+  const contract = await rt.resolveContract(VAULT_ASSEMBLY_ID, []);
+  const request = { contract, abi: parseAbi([create]), functionName: "createFarm", args: ["Test", 20n, ""] };
+  calls.length = 0;
+  block = 51n;
+  let returned = false;
+  const validating = rt.validate(rt.snapshot(request), true).then(result => { returned = true; return result; });
+  try {
+    await new Promise<void>(resolve => setImmediate(resolve));
+    for (const item of ["runtimeState", "allowance", "taxVault", "code:" + factoryImpl, "code:" + token]) {
+      assert(calls.includes(item), "must start while binding and storage are pending: " + item);
+    }
+    assert.equal(returned, false);
+  } finally { gate.resolve(); }
+  assert.equal((await validating).request.address, runtimeVault);
+  block = 52n;
+  allowance = 101n;
+  await assert.rejects(rt.validate(rt.snapshot(request), true), /allowance-cap-exceeded/);
+  allowance = 50n;
+  factoryTarget = nextImpl;
+  await assert.rejects(rt.validate(rt.snapshot(request), true), /implementation-hash-mismatch/);
+  assert(calls.includes("code:" + nextImpl));
+  factoryTarget = factoryImpl;
+  // A well-formed but incorrect hash cannot be rescued by a valid getCode.
+  const oldCalls = calls.filter(name => name.startsWith("code:")).length;
+  Object.assign(client, { call: async ({ data }: { data: string }) => {
+    // Each target takes 26 bytes and the final RETURN sequence takes 6.
+    const count = ((data.length - 2) / 2 - 6) / 26;
+    return { data: "0x00" + "ff".repeat(32 * count) };
+  } });
+  await assert.rejects(rt.validate(rt.snapshot(request), true), /code-hash-mismatch/);
+  assert.equal(calls.filter(name => name.startsWith("code:")).length, oldCalls);
+  Object.assign(client, { call: undefined });
+  bound = a(21);
+  await assert.rejects(rt.validate(rt.snapshot(request), true), /resolved-address-changed/);
 });
 
 const definition: ManifestResolvedContract = { id: "position", label: "nft", resolver: "function poolOf(uint256 round) view returns (address)", allow: ["function claim(uint256 amount,address to)"], read: ["function pending() view returns (uint256)"], codeHash: keccak256("0x6000"), checks: [{kind:"owner",target:"resolved"},{kind:"recipient",function:"function claim(uint256 amount,address to)",arg:1},{kind:"balance",function:"function claim(uint256 amount,address to)",amountArg:0,token:"resolved",owner:"resolved"}] };

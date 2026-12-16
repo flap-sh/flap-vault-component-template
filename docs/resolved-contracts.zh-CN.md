@@ -16,6 +16,10 @@ Workbench 完整展示声明并强制进入人工审核；声明本身不是批�
 
 自动测试覆盖规则、handle、状态变化、检查器及真实 React Provider 接线（链客户端为模拟）。真实项目还需针对实际部署补 fork 验证；当前不批准任何 NULL 部署，也不修改 NULL 合约。
 
+## Vault 组装的代码校验
+
+启用 `vault-assembly-v1` 时，SDK 在每轮校验的同一区块并行核对合约绑定、代币状态和额度。已知地址的代码哈希通过只读 `eth_call` 批量执行 `EXTCODEHASH` 获取，再与宿主提供的审核值比对。SDK 仍会核对代理槽、Beacon 和实际实现。项目方无需部署辅助合约或修改 UI。节点不支持或调用失败时，SDK 在同一区块回退到 `eth_getCode`。合约无代码、哈希列表格式错误或哈希不匹配时会阻止操作。每次写入仍重新校验。
+
 ## TAPEX Next v1.3 接入
 
 沿用 `vault-assembly-v1`。在 `VaultABI.ts` 和 `allow` 中填入实际部署版本的 ABI，并用原始 handle 模拟和写入。v1.3 的九项写入均传零原生币。两种批领的 selector 沿用原值，v1.3 返回元组末尾依次增加 `minerBurnAmounts`、`minerPayoutWads`、`totalMinerBurn`。每个 selector 声明一套返回 ABI，旧产物继续使用旧版本。完整方法签名见[英文说明](resolved-contracts.md#tapex-next-v13)。

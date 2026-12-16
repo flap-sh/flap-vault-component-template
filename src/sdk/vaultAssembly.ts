@@ -1,9 +1,11 @@
-import { keccak256, maxUint64, maxUint256, parseAbi, toFunctionSelector } from "viem";
+import { maxUint64, maxUint256, parseAbi, toFunctionSelector } from "viem";
 import type { AbiFunction, PublicClient } from "viem";
 import type { Address, ContractWriteRequest, VaultRuntimeContext } from "./types";
 import { isVaultAssemblyChain } from "./resolvedContractPolicy.mjs";
 // @ts-expect-error Node's source tests need the TypeScript extension.
 import { checkResolvedWriteConstraint, type ResolvedWriteConstraint } from "./resolvedWriteConstraints.ts";
+// @ts-expect-error Node's source tests need the TypeScript extension.
+import { createAssemblyCodeReader } from "./vaultAssemblyCode.ts";
 
 type BeaconCodePin = {
   kind: "eip1967-beacon";
@@ -143,51 +145,11 @@ function validateV13Arguments(selector: string, method: AbiFunction, args: reado
   }
 }
 
-async function matchesCode(client: PublicClient, address: Address, expectedHash: Address, blockNumber: bigint) {
-  requireAssembly(codeHash.test(expectedHash), "invalid-code-pin");
-  const code = await client.getCode({ address, blockNumber });
-  return !!code && code !== "0x" && same(keccak256(code), expectedHash);
-}
-
 async function readSlotAddress(client: PublicClient, address: Address, slot: Address, blockNumber: bigint) {
   const value = await client.getStorageAt({ address, slot, blockNumber });
   if (!value || !/^0x0{24}[a-f0-9]{40}$/i.test(value)) return undefined;
   const decoded = `0x${value.slice(-40)}`;
   return isAddress(decoded) ? decoded : undefined;
-}
-
-async function verifyCode(client: PublicClient, address: Address, pin: CodePin, blockNumber: bigint) {
-  requireAssembly(pin && ["immutable", "eip1967", "eip1967-beacon"].includes(pin.kind), "invalid-code-pin");
-  if (pin.kind === "eip1967-beacon") {
-    requireAssembly(isAddress(pin.beacon) && isAddress(pin.implementation), "invalid-code-pin");
-    // The reviewed approval already names both targets. Read their code and
-    // verify the live links at the same block before accepting any result.
-    const [proxyMatches, beacon, beaconMatches, implementation, implementationMatches] = await Promise.all([
-      matchesCode(client, address, pin.codeHash, blockNumber),
-      readSlotAddress(client, address, beaconSlot, blockNumber),
-      matchesCode(client, pin.beacon, pin.beaconCodeHash, blockNumber),
-      client.readContract({ address: pin.beacon, abi: beaconAbi, functionName: "implementation", blockNumber }),
-      matchesCode(client, pin.implementation, pin.implementationCodeHash, blockNumber),
-    ]);
-    requireAssembly(proxyMatches, "code-hash-mismatch");
-    requireAssembly(same(beacon, pin.beacon), "beacon-mismatch");
-    requireAssembly(beaconMatches, "beacon-code-hash-mismatch");
-    requireAssembly(same(implementation, pin.implementation), "implementation-address-mismatch");
-    requireAssembly(implementationMatches, "implementation-hash-mismatch");
-    return;
-  }
-
-  if (pin.kind === "eip1967") {
-    const [proxyMatches, implementation] = await Promise.all([
-      matchesCode(client, address, pin.codeHash, blockNumber),
-      readSlotAddress(client, address, implementationSlot, blockNumber),
-    ]);
-    requireAssembly(proxyMatches, "code-hash-mismatch");
-    requireAssembly(implementation, "invalid-implementation");
-    requireAssembly(await matchesCode(client, implementation, pin.implementationCodeHash, blockNumber), "implementation-hash-mismatch");
-    return;
-  }
-  requireAssembly(await matchesCode(client, address, pin.codeHash, blockNumber), "code-hash-mismatch");
 }
 
 export function createVaultAssemblyPolicy(client: PublicClient, context: VaultRuntimeContext, host?: VaultAssemblyHostContext) {
@@ -216,7 +178,62 @@ export function createVaultAssemblyPolicy(client: PublicClient, context: VaultRu
       .map((selector) => [selector, zeroValueOnly] as const),
   ]);
 
-  async function resolve(blockNumber: bigint) {
+  const codeHashAt = createAssemblyCodeReader(client);
+  async function matchesCode(address: Address, expectedHash: Address, blockNumber: bigint) {
+    requireAssembly(codeHash.test(expectedHash), "invalid-code-pin");
+    return same(await codeHashAt(address, blockNumber), expectedHash);
+  }
+
+  async function verifyCode(address: Address, pin: CodePin, blockNumber: bigint, hint?: Address) {
+    requireAssembly(pin && ["immutable", "eip1967", "eip1967-beacon"].includes(pin.kind), "invalid-code-pin");
+    if (pin.kind === "eip1967-beacon") {
+      requireAssembly(isAddress(pin.beacon) && isAddress(pin.implementation), "invalid-code-pin");
+      // The reviewed approval already names both targets. Read their code and
+      // verify the live links at the same block before accepting any result.
+      const [proxyMatches, beacon, beaconMatches, implementation, implementationMatches] = await Promise.all([
+        matchesCode(address, pin.codeHash, blockNumber),
+        readSlotAddress(client, address, beaconSlot, blockNumber),
+        matchesCode(pin.beacon, pin.beaconCodeHash, blockNumber),
+        client.readContract({ address: pin.beacon, abi: beaconAbi, functionName: "implementation", blockNumber }),
+        matchesCode(pin.implementation, pin.implementationCodeHash, blockNumber),
+      ]);
+      requireAssembly(proxyMatches, "code-hash-mismatch");
+      requireAssembly(same(beacon, pin.beacon), "beacon-mismatch");
+      requireAssembly(beaconMatches, "beacon-code-hash-mismatch");
+      requireAssembly(same(implementation, pin.implementation), "implementation-address-mismatch");
+      requireAssembly(implementationMatches, "implementation-hash-mismatch");
+      return;
+    }
+
+    if (pin.kind === "eip1967") {
+      const [proxyMatches, implementation, hintedCodeMatches] = await Promise.all([
+        matchesCode(address, pin.codeHash, blockNumber),
+        readSlotAddress(client, address, implementationSlot, blockNumber),
+        hint ? matchesCode(hint, pin.implementationCodeHash, blockNumber) : undefined,
+      ]);
+      requireAssembly(proxyMatches, "code-hash-mismatch");
+      requireAssembly(implementation, "invalid-implementation");
+      const matches = same(implementation, hint)
+        ? hintedCodeMatches
+        : await matchesCode(implementation, pin.implementationCodeHash, blockNumber);
+      requireAssembly(matches, "implementation-hash-mismatch");
+      return implementation;
+    }
+    requireAssembly(await matchesCode(address, pin.codeHash, blockNumber), "code-hash-mismatch");
+  }
+
+  // An address hint only changes scheduling. Re-read each pointer and every
+  // code hash at the new block. Never accept a hint as proof of a live link.
+  let factoryImplementation: Address | undefined;
+  async function verifyRuntime(address: Address, blockNumber: bigint) {
+    const [runtimeVault] = await Promise.all([
+      client.readContract({ address, abi: runtimeAbi, functionName: "taxVault", blockNumber }),
+      verifyCode(address, runtimeCode, blockNumber),
+    ]);
+    requireAssembly(same(runtimeVault, vaultAddress), "runtime-vault-mismatch");
+  }
+
+  async function resolve(blockNumber: bigint, expectedRuntime?: Address) {
     const vault = { address: vaultAddress, abi: taxVaultAbi, blockNumber } as const;
     const runtimeBinding = Promise.all([
       client.readContract({ ...vault, functionName: "businessVault" }),
@@ -226,20 +243,16 @@ export function createVaultAssemblyPolicy(client: PublicClient, context: VaultRu
     ]).then(async ([boundRuntime, businessFactory, taxFactory, taxToken]) => {
       requireAssembly(isAddress(boundRuntime) && same(businessFactory, approvedFactory)
         && same(taxFactory, factoryAddress) && same(taxToken, tokenAddress), "vault-binding-mismatch");
-      const [runtimeVault] = await Promise.all([
-        client.readContract({ address: boundRuntime, abi: runtimeAbi, functionName: "taxVault", blockNumber }),
-        verifyCode(client, boundRuntime, runtimeCode, blockNumber),
-      ]);
-      requireAssembly(same(runtimeVault, vaultAddress), "runtime-vault-mismatch");
+      if (!same(boundRuntime, expectedRuntime)) await verifyRuntime(boundRuntime, blockNumber);
       return boundRuntime;
     });
-    // Start the runtime proof as soon as its binding is known. Every proof
-    // must pass at the same block before returning the resolved address.
-    const [boundRuntime] = await Promise.all([
+    const [boundRuntime, implementation] = await Promise.all([
       runtimeBinding,
-      verifyCode(client, vaultAddress, taxVaultCode, blockNumber),
-      verifyCode(client, approvedFactory, businessFactoryCode, blockNumber),
+      verifyCode(approvedFactory, businessFactoryCode, blockNumber, factoryImplementation),
+      verifyCode(vaultAddress, taxVaultCode, blockNumber),
+      expectedRuntime ? verifyRuntime(expectedRuntime, blockNumber) : undefined,
     ]);
+    factoryImplementation = implementation;
     return boundRuntime;
   }
 
@@ -262,27 +275,32 @@ export function createVaultAssemblyPolicy(client: PublicClient, context: VaultRu
     }
     const tokenApproval = selector === approveSelector;
     const usesTokenSpending = tokenApproval || tokenSpendSelectors.has(selector);
-    if (usesTokenSpending || claimSelectors.has(selector) || farmMembershipSelectors.has(selector)) {
-      const state = await client.readContract({
-        address: runtimeAddress, abi: runtimeAbi, functionName: "runtimeState", blockNumber,
-      });
-      requireAssembly(same(state.token, tokenAddress), "runtime-token-mismatch");
-    }
+    const spending = usesTokenSpending ? tokenSpending : undefined;
     if (usesTokenSpending) {
-      const spending = tokenSpending;
       requireAssembly(spending && typeof spending.maxApprovalWei === "bigint" &&
         spending.maxApprovalWei > 0n && spending.maxApprovalWei < maxUint256, "token-spending-not-approved");
-      await verifyCode(client, tokenAddress, spending.tokenCode, blockNumber);
+    }
+    const needsToken = usesTokenSpending || claimSelectors.has(selector) || farmMembershipSelectors.has(selector);
+    // These are independent, block-pinned reads. Never carry a result across
+    // validations, even when the wallet asks to write a simulated request.
+    const [state, allowance] = await Promise.all([
+      needsToken ? client.readContract({
+        address: runtimeAddress, abi: runtimeAbi, functionName: "runtimeState", blockNumber,
+      }) : undefined,
+      spending && !tokenApproval ? client.readContract({
+        address: tokenAddress, abi: tokenAbi, functionName: "allowance",
+        args: [sender, runtimeAddress], blockNumber,
+      }) : undefined,
+      spending ? verifyCode(tokenAddress, spending.tokenCode, blockNumber) : undefined,
+    ]);
+    if (needsToken) requireAssembly(same(state?.token, tokenAddress), "runtime-token-mismatch");
+    if (spending) {
       const withinCap = (amount: unknown): amount is bigint => typeof amount === "bigint" &&
         amount >= 0n && amount <= spending.maxApprovalWei;
       if (tokenApproval) {
         requireAssembly(same(request.args?.[0] as string | undefined, runtimeAddress), "approval-spender-mismatch");
         requireAssembly(withinCap(request.args?.[1]), "approval-cap-exceeded");
       } else {
-        const allowance = await client.readContract({
-          address: tokenAddress, abi: tokenAbi, functionName: "allowance",
-          args: [sender, runtimeAddress], blockNumber,
-        });
         requireAssembly(withinCap(allowance), "allowance-cap-exceeded");
         const proofSpendAmountArg = proofSpendAmountArgs.get(selector);
         if (proofSpendAmountArg !== undefined) {
