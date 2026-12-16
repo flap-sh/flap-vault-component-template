@@ -308,6 +308,10 @@ and business factory code checks. The factory proxy code and implementation slot
 are read concurrently at the same validation block. Write checks still read
 fresh state before and after simulation. Hosts supply the reviewed approval and
 finite allowance cap through the existing configuration.
+Runtime 0.1.56 batches code-hash reads at the same validation block on
+compatible RPC nodes and falls back to code reads when batching is unsupported.
+Independent binding, spending and runtime checks can run concurrently while
+retaining the existing approval and code-pin requirements.
 See the [host and artifact setup](https://github.com/flap-sh/flap-vault-component-template/blob/main/docs/resolved-contracts.md#host-approved-vault-assembly).
 
 ## BNB Chain gas overrides

@@ -4,6 +4,10 @@
 
 Vault UI and Mini App v2 are maintained together on official `main`. They share one template, one `@flapsdk/vault-runtime` package, public UI components and the host wallet. Use `vault:*` for Vault UI and `app:*` for standalone v2 Apps. Manifests, identities, permissions, contexts and package proofs remain distinct.
 
+## Template 0.1.56
+
+[Vault assembly validation performance](releases/0.1.56.md) improves existing reviewed bindings. Check npm and its source commit before packaging a source ZIP.
+
 ## Template 0.1.55 and the published runtime
 
 The `0.1.55` template includes [further Vault assembly validation improvements](releases/0.1.55.md). Use the registry's active `latest` identity for source ZIPs and consumer updates.
