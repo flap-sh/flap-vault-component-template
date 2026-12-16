@@ -48,7 +48,8 @@ export function createResolvedContractRuntime(environment: Environment) {
   requireRule(!usesVaultAssembly || (manifest.mode === undefined && definitions.size === 1
     && binding?.nftAccountWithdrawals === undefined), "invalid-assembly-binding");
   const vaultAssemblyHost = usesVaultAssembly ? structuredClone(environment.vaultAssembly) : undefined;
-  const getVaultAssembly = () => createVaultAssemblyPolicy(client, context, vaultAssemblyHost);
+  let policy: ReturnType<typeof createVaultAssemblyPolicy> | undefined;
+  const getVaultAssembly = () => (policy ??= createVaultAssemblyPolicy(client, context, vaultAssemblyHost));
   const pendingAssemblyResolutions = new Map<bigint, Promise<Address>>();
   const genericAddresses = new Set<string>();
   const add = (a: unknown) => { if (validAddress(a)) genericAddresses.add(a.toLowerCase()); };
@@ -162,6 +163,20 @@ export function createResolvedContractRuntime(environment: Environment) {
       }
       return { request, sender, blockNumber };
     }
+    if (write && record.parsed.definition.id === VAULT_ASSEMBLY_ID) {
+      // Only a genuine handle supplies the candidate. Recheck its binding and
+      // all spending constraints at this block before accepting either result.
+      const f = allowedFunction(request, record.parsed.writes, true);
+      const assembly = getVaultAssembly();
+      const [address, assemblyWrite] = await Promise.all([
+        assembly.resolve(blockNumber, record.address),
+        assembly.validateWrite(f, request, { runtimeAddress: record.address, sender: sender!, blockNumber }),
+      ]);
+      requireRule(same(address, record.address), "resolved-address-changed");
+      request.address = assemblyWrite.address;
+      request.account = sender;
+      return { request, sender, blockNumber, requiresTrueSimulation: assemblyWrite.requiresTrueSimulation };
+    }
     requireRule(same(await resolve(record.parsed, record.args, blockNumber), record.address), "resolved-address-changed");
     const d = record.parsed.definition;
     if (!write) {
@@ -170,16 +185,7 @@ export function createResolvedContractRuntime(environment: Environment) {
       requireRule(f && ["view", "pure"].includes(f.stateMutability), "read-not-view");
       return { request, blockNumber };
     }
-    const isVaultAssembly = d.id === VAULT_ASSEMBLY_ID;
-    const f = allowedFunction(request, record.parsed.writes, isVaultAssembly);
-    if (isVaultAssembly) {
-      const assemblyWrite = await getVaultAssembly().validateWrite(f, request, {
-        runtimeAddress: record.address, sender: sender!, blockNumber,
-      });
-      request.address = assemblyWrite.address;
-      request.account = sender;
-      return { request, sender, blockNumber, requiresTrueSimulation: assemblyWrite.requiresTrueSimulation };
-    }
+    const f = allowedFunction(request, record.parsed.writes);
     const value = request.value ?? 0n;
     requireRule(typeof value === "bigint" && value >= 0n && (value === 0n || (d.payable && f.stateMutability === "payable" && value <= BigInt(d.maxValueWei!))), "value-not-allowed");
     request.account = sender;
