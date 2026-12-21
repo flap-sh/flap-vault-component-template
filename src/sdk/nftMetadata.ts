@@ -29,10 +29,6 @@ export interface LocalNftMetadataReaderOptions {
   fetchImpl?: typeof fetch;
 }
 
-function byteLength(value: string) {
-  return new TextEncoder().encode(value).byteLength;
-}
-
 function decodeBase64(value: string, maxBytes: number) {
   if (!value || value.length > Math.ceil(maxBytes * 4 / 3) + 8 || !/^[A-Za-z0-9+/]*={0,2}$/.test(value)) {
     throw new Error("NFT data URI is malformed or too large.");

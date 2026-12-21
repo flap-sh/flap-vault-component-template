@@ -5,9 +5,9 @@ import { VaultRuntimeProvider } from "@/src/sdk/host";
 import { ReactNode, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { useChainId, usePublicClient } from "wagmi";
-import type { Address, PaymentToken, TokenMarketPhase, VaultManifest, VaultRuntimeContextOverrides } from "@/src/sdk";
+import type { Address, PaymentToken, VaultManifest, VaultRuntimeContextOverrides } from "@/src/sdk";
 import { createLocalOracleReader } from "@/src/sdk";
-import type { HostRuntimePolicy, HostRuntimeResult, TokenRuntimeSnapshot } from "@/src/sdk/host";
+import type { HostRuntimePolicy, HostRuntimeResult } from "@/src/sdk/host";
 import {
   createVaultRuntimeContext,
   isValidAddress,
@@ -22,6 +22,15 @@ import { ManifestPanel } from "./ManifestPanel";
 import { MiniAppPreviewFrame } from "./MiniAppPreviewFrame";
 import { getDefaultMiniAppPreviewTokenAddress } from "./previewCoinDetail";
 import { getPreviewRuntimeDefaults } from "./previewRuntimeDefaults";
+import {
+  readAddressParam,
+  readBooleanParam,
+  readMarketPhaseParam,
+  readNumberParam,
+  readPreviewWalletParam,
+  readStringParam,
+  type PreviewSearchParams,
+} from "./previewSearchParams";
 import { buildMiniAppPreviewHostContext } from "./miniAppPreviewHost";
 
 interface MiniAppPreviewShellProps {
@@ -31,56 +40,7 @@ interface MiniAppPreviewShellProps {
   children: ReactNode;
 }
 
-type SearchParamsLike = Pick<URLSearchParams, "get">;
-
-function readAddressParam(searchParams: SearchParamsLike, ...keys: string[]) {
-  for (const key of keys) {
-    const value = searchParams.get(key);
-    if (value?.match(/^0x[a-fA-F0-9]{40}$/)) return value as Address;
-  }
-  return undefined;
-}
-
-function readStringParam(searchParams: SearchParamsLike, ...keys: string[]) {
-  for (const key of keys) {
-    const value = searchParams.get(key);
-    if (value) return value;
-  }
-  return undefined;
-}
-
-function readNumberParam(searchParams: SearchParamsLike, ...keys: string[]) {
-  const value = readStringParam(searchParams, ...keys);
-  if (value === undefined) return undefined;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : undefined;
-}
-
-function readBooleanParam(searchParams: SearchParamsLike, ...keys: string[]) {
-  const value = readStringParam(searchParams, ...keys);
-  if (value === undefined) return undefined;
-  if (value === "1" || value.toLowerCase() === "true") return true;
-  if (value === "0" || value.toLowerCase() === "false") return false;
-  return undefined;
-}
-
-function readMarketPhaseParam(searchParams: SearchParamsLike): TokenMarketPhase | undefined {
-  const value = readStringParam(searchParams, "marketPhase", "phase");
-  return value === "internal-market" || value === "dex-listed" || value === "unknown" ? value : undefined;
-}
-
-function readPreviewWalletParam(searchParams: SearchParamsLike): VaultRuntimeContextOverrides["previewWallet"] | undefined {
-  const mode = readStringParam(searchParams, "previewWallet", "walletState");
-  if (mode !== "wrong-network" && mode !== "connected") return undefined;
-  return {
-    address: readAddressParam(searchParams, "previewWalletAddress", "walletAddress"),
-    chainId: readNumberParam(searchParams, "previewWalletChainId", "walletChainId") ?? (mode === "wrong-network" ? 1 : undefined),
-    isConnected: true,
-    canSwitchChain: mode !== "wrong-network",
-  };
-}
-
-function hasMiniAppPreviewHostOverride(searchParams: SearchParamsLike) {
+function hasMiniAppPreviewHostOverride(searchParams: PreviewSearchParams) {
   return Boolean(
     readMarketPhaseParam(searchParams) !== undefined ||
       readBooleanParam(searchParams, "isListed", "listed") !== undefined ||

@@ -1,43 +1,17 @@
 #!/usr/bin/env node
-import { startNextPreview } from "./preview-process.mjs";
-import net from "node:net";
+import { findAvailablePreviewPort, startNextPreview } from "./preview-process.mjs";
 import process from "node:process";
 
 const HOST = "127.0.0.1";
-const PORT = process.env.PORT ? Number(process.env.PORT) : await findAvailablePort(3210);
+const PORT = process.env.PORT
+  ? Number(process.env.PORT)
+  : await findAvailablePreviewPort(3210, HOST, "Could not allocate a preview smoke port.");
 const BASE_URL = `http://${HOST}:${PORT}`;
 const TOKEN = "0x286184b2660a2822671a33f24c4517f593947777";
 const FACTORY = "0xC3e4EE8f3c616D16297fAfcB9daab122D31eFA9E";
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function canListen(port) {
-  return new Promise((resolve) => {
-    const server = net.createServer();
-    server.once("error", () => resolve(false));
-    server.once("listening", () => {
-      server.close(() => resolve(true));
-    });
-    server.listen(port, HOST);
-  });
-}
-
-async function findAvailablePort(preferredPort) {
-  if (await canListen(preferredPort)) return preferredPort;
-  return new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.once("error", reject);
-    server.once("listening", () => {
-      const address = server.address();
-      server.close(() => {
-        if (address && typeof address === "object") resolve(address.port);
-        else reject(new Error("Could not allocate a preview smoke port."));
-      });
-    });
-    server.listen(0, HOST);
-  });
 }
 
 async function waitForReady(url, timeoutMs = 30000) {

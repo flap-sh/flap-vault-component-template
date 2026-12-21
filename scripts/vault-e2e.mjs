@@ -1,8 +1,7 @@
 #!/usr/bin/env node
-import { startNextPreview } from "./preview-process.mjs";
+import { findAvailablePreviewPort, startNextPreview } from "./preview-process.mjs";
 import fs from "node:fs";
 import { isStandaloneApp, APP_SESSION_PHASES } from "./standalone-app.mjs";
-import net from "node:net";
 import path from "node:path";
 import process from "node:process";
 import { chromium } from "@playwright/test";
@@ -94,33 +93,6 @@ function asAddress(value) {
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function canListen(port) {
-  return new Promise((resolve) => {
-    const server = net.createServer();
-    server.once("error", () => resolve(false));
-    server.once("listening", () => {
-      server.close(() => resolve(true));
-    });
-    server.listen(port, HOST);
-  });
-}
-
-async function findAvailablePort(preferredPort) {
-  if (await canListen(preferredPort)) return preferredPort;
-  return new Promise((resolve, reject) => {
-    const server = net.createServer();
-    server.once("error", reject);
-    server.once("listening", () => {
-      const address = server.address();
-      server.close(() => {
-        if (address && typeof address === "object") resolve(address.port);
-        else reject(new Error("Could not allocate a preview E2E port."));
-      });
-    });
-    server.listen(0, HOST);
-  });
 }
 
 async function waitForReady(url, timeoutMs = 60_000) {
@@ -221,7 +193,9 @@ async function startPreviewServer() {
     return { baseUrl, stop: async () => {} };
   }
 
-  const port = args.port ? Number(args.port) : await findAvailablePort(3230);
+  const port = args.port
+    ? Number(args.port)
+    : await findAvailablePreviewPort(3230, HOST, "Could not allocate a preview E2E port.");
   const baseUrl = `http://${HOST}:${port}`;
   let preview;
   const logs = [];
@@ -407,7 +381,7 @@ async function runOneCheck({ browser, outDir, baseUrl, binding, viewport, phase,
       if (previewChainId !== String(binding.chainId) || previewFactory?.toLowerCase() !== binding.factoryAddress?.toLowerCase()) {
         issues.push({ ruleId: "launch-config/schema-binding-mismatch", message: "Launch Config preview did not select the requested chain/factory binding." });
       } else {
-        issues.push(...await runLaunchConfigChecks({ page, previewScope, fixture: launchConfigFixture }));
+        issues.push(...await runLaunchConfigChecks({ previewScope, fixture: launchConfigFixture }));
       }
     }
     const layout = await page.evaluate(layoutCheckScript, skipRiskStatus);

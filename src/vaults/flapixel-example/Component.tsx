@@ -9,7 +9,6 @@ import {
   formatTokenAmount,
   handleTxError,
   isActionAvailableForPhase,
-  parseTokenAmount,
   readTaxVaultHostContext,
   useFlapSdk,
 } from "@/src/sdk";

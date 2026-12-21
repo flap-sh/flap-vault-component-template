@@ -270,12 +270,7 @@
           }
         ],
         "preview": {
-          "kicker": "Preview Screenshot",
-          "title": "Flap Farm Mini App preview mode",
-          "description": "This screenshot comes from the flap-farm-vault E2E preview. It documents the Mini APP shell, fullscreen artifact area, and host/manifest self-test panel; the live local CTA opens a registered playable example instead of the archived Farm source.",
           "imageAlt": "Flap Farm Mini App preview mode screenshot",
-          "caption": "The screenshot explains preview mode; the linked local route is a registered live example.",
-          "routeLabel": "Preview route",
           "route": "/flap-gamefi-arena"
         },
         "workflowTitle": "Agent Workflow",

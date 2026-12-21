@@ -1,10 +1,12 @@
 # Flap Vault UI Template Agent Guide
 
+Use the [code reuse and cleanup guide](docs/code-reuse.md) to find existing SDK, UI, preview, and packaging code before adding or removing a shared implementation.
+
 New development supports **Vault UI and Mini App v2 only**. **Mini App v1 is deprecated for new development; existing Apps remain compatible.** Do not generate new v1 projects or remove old routes, SDK/context, validation or bindings because of deprecation. Use [the development guide](docs/development.md) ([中文](docs/development.zh-CN.md)) and [v1 compatibility](docs/mini-app-v1.md). Vault UI uses `vault:*`; v2 uses empty bindings and `app:*`. Both are maintained on `main`; follow [main integration status](docs/main-migration.md) for current command references and package readiness. They share SDK/UI/ABI/business code, while identities, context adapters and package proofs remain separate. Invalid/partial v2 fields must not fall back to v1. Start new Apps with [the v2 walkthrough](docs/from-zero-mini-app.md).
 
 ## Main integration and Mini App v2 releases
 
-The `0.1.54` source speeds up validation for host-approved Vault assembly. Verify the published `latest` version and gitHead from the npm registry before generating a source ZIP or updating consumer pins. See [release notes](docs/releases/0.1.54.md) and [main and npm status](docs/main-migration.md).
+Verify the published `latest` version and gitHead from the npm registry before generating a source ZIP or updating consumer pins. See [main and npm status](docs/main-migration.md) and the [versioned release notes](docs/releases).
 
 **Historical publication (2026-11-08, Asia/Shanghai).** npm `latest` was `@flapsdk/vault-runtime@0.1.41`, source `0cbe42b98441937692a3194db23d7c1059c43c71`. This release adds bounded public-client polling of the original transaction hash while preserving SDK signatures and runtime contract version 1. The public archive matches the verified release archive byte for byte. `next=0.1.40-next.4` and `routing=0.1.40-beta.routing.0` retain their existing identities. Receiving hosts and Workbench need exact runtime pins and coordinated deployment. See the [verified release record](docs/releases/0.1.41.md) and main/latest status.
 

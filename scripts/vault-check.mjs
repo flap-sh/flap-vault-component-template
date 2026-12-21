@@ -479,12 +479,6 @@ function walk(dir, files = []) {
   return files;
 }
 
-function lineFor(content, pattern) {
-  const index = content.search(pattern);
-  if (index < 0) return undefined;
-  return content.slice(0, index).split("\n").length;
-}
-
 function lineForIndex(content, index) {
   if (typeof index !== "number" || index < 0) return undefined;
   return content.slice(0, index).split("\n").length;
