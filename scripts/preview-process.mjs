@@ -1,9 +1,37 @@
 import { execFile, spawn } from "node:child_process";
 import { createRequire } from "node:module";
+import net from "node:net";
 
 const require = createRequire(import.meta.url);
 const DEFAULT_GRACE_MS = 2500;
 const DEFAULT_KILL_MS = 2500;
+
+function canListen(port, host) {
+  return new Promise((resolve) => {
+    const server = net.createServer();
+    server.once("error", () => resolve(false));
+    server.once("listening", () => {
+      server.close(() => resolve(true));
+    });
+    server.listen(port, host);
+  });
+}
+
+export async function findAvailablePreviewPort(preferredPort, host, allocationError) {
+  if (await canListen(preferredPort, host)) return preferredPort;
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.once("error", reject);
+    server.once("listening", () => {
+      const address = server.address();
+      server.close(() => {
+        if (address && typeof address === "object") resolve(address.port);
+        else reject(new Error(allocationError));
+      });
+    });
+    server.listen(0, host);
+  });
+}
 
 async function closesWithin(closed, timeoutMs) {
   let timer;

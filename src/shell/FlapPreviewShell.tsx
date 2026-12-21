@@ -33,6 +33,15 @@ import { FlapNavbar } from "./FlapNavbar";
 import { ManifestPanel } from "./ManifestPanel";
 import { getDefaultVaultPreviewTokenAddress, PREVIEW_TOKEN_ADDRESS, PREVIEW_TOKEN_IMAGE_URL, PREVIEW_VAULT_ADDRESS } from "./previewCoinDetail";
 import { getPreviewRuntimeDefaults } from "./previewRuntimeDefaults";
+import {
+  readAddressParam,
+  readBooleanParam,
+  readMarketPhaseParam,
+  readNumberParam,
+  readPreviewWalletParam,
+  readStringParam,
+  type PreviewSearchParams,
+} from "./previewSearchParams";
 
 interface FlapPreviewShellProps {
   folderName: string;
@@ -41,32 +50,7 @@ interface FlapPreviewShellProps {
   children: ReactNode;
 }
 
-type SearchParamsLike = Pick<URLSearchParams, "get">;
-
-function readAddressParam(searchParams: SearchParamsLike, ...keys: string[]) {
-  for (const key of keys) {
-    const value = searchParams.get(key);
-    if (value?.match(/^0x[a-fA-F0-9]{40}$/)) return value as Address;
-  }
-  return undefined;
-}
-
-function readStringParam(searchParams: SearchParamsLike, ...keys: string[]) {
-  for (const key of keys) {
-    const value = searchParams.get(key);
-    if (value) return value;
-  }
-  return undefined;
-}
-
-function readNumberParam(searchParams: SearchParamsLike, ...keys: string[]) {
-  const value = readStringParam(searchParams, ...keys);
-  if (value === undefined) return undefined;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : undefined;
-}
-
-function readBigIntParam(searchParams: SearchParamsLike, ...keys: string[]) {
+function readBigIntParam(searchParams: PreviewSearchParams, ...keys: string[]) {
   const value = readStringParam(searchParams, ...keys);
   if (value === undefined) return undefined;
   try {
@@ -76,27 +60,14 @@ function readBigIntParam(searchParams: SearchParamsLike, ...keys: string[]) {
   }
 }
 
-function readBooleanParam(searchParams: SearchParamsLike, ...keys: string[]) {
-  const value = readStringParam(searchParams, ...keys);
-  if (value === undefined) return undefined;
-  if (value === "1" || value.toLowerCase() === "true") return true;
-  if (value === "0" || value.toLowerCase() === "false") return false;
-  return undefined;
-}
-
-function readFeeModeParam(searchParams: SearchParamsLike): FeeMode | undefined {
+function readFeeModeParam(searchParams: PreviewSearchParams): FeeMode | undefined {
   const value = readStringParam(searchParams, "feeMode");
   return value === "creator" || value === "holder" || value === "gift" || value === "unknown" ? value : undefined;
 }
 
-function readRenderSurfaceParam(searchParams: SearchParamsLike): VaultRenderSurface | undefined {
+function readRenderSurfaceParam(searchParams: PreviewSearchParams): VaultRenderSurface | undefined {
   const value = readStringParam(searchParams, "renderSurface", "surface");
   return value === "standard-taxinfo" || value === "vault-taxinfo" || value === "feeinfo" || value === "unavailable" ? value : undefined;
-}
-
-function readMarketPhaseParam(searchParams: SearchParamsLike): TokenMarketPhase | undefined {
-  const value = readStringParam(searchParams, "marketPhase", "phase");
-  return value === "internal-market" || value === "dex-listed" || value === "unknown" ? value : undefined;
 }
 
 function tokenStatusFromMarketPhase(marketPhase?: TokenMarketPhase) {
@@ -106,18 +77,7 @@ function tokenStatusFromMarketPhase(marketPhase?: TokenMarketPhase) {
   return undefined;
 }
 
-function readPreviewWalletParam(searchParams: SearchParamsLike): VaultRuntimeContextOverrides["previewWallet"] | undefined {
-  const mode = readStringParam(searchParams, "previewWallet", "walletState");
-  if (mode !== "wrong-network" && mode !== "connected") return undefined;
-  return {
-    address: readAddressParam(searchParams, "previewWalletAddress", "walletAddress"),
-    chainId: readNumberParam(searchParams, "previewWalletChainId", "walletChainId") ?? (mode === "wrong-network" ? 1 : undefined),
-    isConnected: true,
-    canSwitchChain: mode !== "wrong-network",
-  };
-}
-
-function hasPreviewHostOverride(searchParams: SearchParamsLike) {
+function hasPreviewHostOverride(searchParams: PreviewSearchParams) {
   return Boolean(
     readMarketPhaseParam(searchParams) !== undefined ||
       readBooleanParam(searchParams, "isListed", "listed") !== undefined ||
@@ -141,7 +101,7 @@ function hasPreviewHostOverride(searchParams: SearchParamsLike) {
 }
 
 function buildPreviewHostContext(
-  searchParams: SearchParamsLike,
+  searchParams: PreviewSearchParams,
   runtimeAddresses: { factoryAddress?: Address; tokenAddress?: Address; vaultAddress?: Address },
   runtimeSnapshot?: TokenRuntimeSnapshot | null,
 ): VaultHostContext | undefined {

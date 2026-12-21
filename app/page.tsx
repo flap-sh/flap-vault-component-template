@@ -7,7 +7,7 @@ import type { CSSProperties } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { ArrowRight, FileText, FolderCode, Terminal, Zap } from "lucide-react";
+import { FileText, FolderCode, Terminal, Zap } from "lucide-react";
 import { useLang } from "@/src/i18n/useLang";
 import type { VaultManifest } from "@/src/sdk";
 import { createLocalOracleReader } from "@/src/sdk";
@@ -123,12 +123,7 @@ type MiniAppGuideContent = {
     miniApp: string;
   }>;
   preview: {
-    kicker: string;
-    title: string;
-    description: string;
     imageAlt: string;
-    caption: string;
-    routeLabel: string;
     route: string;
   };
   workflowTitle: string;

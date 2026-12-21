@@ -216,7 +216,7 @@ export function invalidLaunchConfigInputs(field, metadata, fixtureValue) {
 }
 
 /** Exercise a real form through its controls. Confirmation is observed only and is never clicked. */
-export async function runLaunchConfigChecks({ page, previewScope, fixture, timeoutMs = 5000 }) {
+export async function runLaunchConfigChecks({ previewScope, fixture, timeoutMs = 5000 }) {
   const { expect } = await import("@playwright/test");
   const issues = [];
   try {

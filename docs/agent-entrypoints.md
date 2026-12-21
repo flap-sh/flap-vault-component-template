@@ -68,6 +68,7 @@ These docs are not required reading for every task but are available for detail:
 - `docs/versioning.md` — when and how to increment each versioned surface
 - `docs/artifact-intake.md` — Flap Artifact Workbench flow and storage contract
 - `docs/runtime-module-contract.md` — shared runtime import/build/host contract for component packaging and execution
+- [Code reuse and cleanup](code-reuse.md) — existing SDK, UI, preview, and packaging entry points for developers and agents changing the template
 - `docs/getting-started.md` — human developer quick-start guide. Agents should treat it as supporting context and follow `agent-contract.json` / `docs/ai-agent.md` for required workflow gates.
 - `docs/ai-copy-pack.md` — copy/paste context pack guide for web AI tools that cannot read local files.
 

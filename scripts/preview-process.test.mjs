@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import net from "node:net";
 import test from "node:test";
-import { spawnOwnedPreview } from "./preview-process.mjs";
+import { findAvailablePreviewPort, spawnOwnedPreview } from "./preview-process.mjs";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const serverSource = `
@@ -56,6 +56,19 @@ async function waitClosed(port) {
 function cleanGroup(child) {
   try { process.kill(-child.pid, "SIGKILL"); } catch (error) { if (error.code !== "ESRCH") throw error; }
 }
+
+test("an occupied preview port falls back to an available loopback port", async (t) => {
+  const host = "127.0.0.1";
+  const occupied = net.createServer();
+  await once(occupied.listen(0, host), "listening");
+  t.after(() => new Promise((resolve) => occupied.close(resolve)));
+
+  const preferredPort = occupied.address().port;
+  const fallback = await findAvailablePreviewPort(preferredPort, host, "Could not allocate a test port.");
+  assert.ok(fallback > 0);
+  assert.notEqual(fallback, preferredPort);
+  assert.equal(await listening(fallback), false);
+});
 
 test("stop reaps an exited wrapper's TERM-resistant descendant and inherited pipes without touching another server", { skip: process.platform === "win32", timeout: 10000 }, async (t) => {
   const owned = spawnOwnedPreview(process.execPath, ["-e", wrapperSource], { stdio: ["ignore", "pipe", "pipe"] });
@@ -138,6 +151,9 @@ test("cleanup failure retains the startup cause in machine-readable E2E output",
   const replacement = `
     import { EventEmitter } from 'node:events';
     import { PassThrough } from 'node:stream';
+    export function findAvailablePreviewPort(preferredPort) {
+      return preferredPort;
+    }
     export function startNextPreview() {
       const child = new EventEmitter();
       child.stdout = new PassThrough();

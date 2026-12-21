@@ -151,7 +151,7 @@ async function renderForm(page, fields, options = {}) {
 
 async function check(page, fields, options = {}, fixture) {
   const previewScope = await renderForm(page, fields, options);
-  const issues = await runLaunchConfigChecks({ page, previewScope, fixture, timeoutMs: options.timeoutMs ?? 1500 });
+  const issues = await runLaunchConfigChecks({ previewScope, fixture, timeoutMs: options.timeoutMs ?? 1500 });
   assert.equal(await page.evaluate(() => globalThis.confirmed), 0, "E2E must never click the launch confirmation");
   return issues;
 }

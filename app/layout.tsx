@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { cookies, headers } from "next/headers";
 import { FlapPreviewProviders } from "@/src/shell/FlapPreviewProviders";
-import { DEFAULT_LANGUAGE_CODE, getLanguageCodeFromAcceptLanguage, LANGUAGE_COOKIE_KEY, normalizeLanguageCode } from "@/src/i18n/languagePreference";
+import { getLanguageCodeFromAcceptLanguage, LANGUAGE_COOKIE_KEY, normalizeLanguageCode } from "@/src/i18n/languagePreference";
 import "@rainbow-me/rainbowkit/styles.css";
 import "./globals.css";
 
