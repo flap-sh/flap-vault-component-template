@@ -44,6 +44,7 @@ import { snapshotGenericContractWrite, withdrawNftAccount as runNftAccountWithdr
 import type { NftAccountWithdrawalPolicy, NftAccountWithdrawalRequest } from "./nftAccountTypes";
 import { createLocalMediaUploader } from "./mediaUpload";
 import { pollTransactionReceipt } from "./transactionReceipt";
+import { createLocalVaultProofRequester, type LocalVaultProofRequester } from "./localVaultProof";
 
 export { useFlapI18n, useFlapNotify, useFlapSdk, useVaultContext } from "./runtimeStore";
 
@@ -65,6 +66,8 @@ export interface RuntimeProviderProps {
   oracleReader?: OracleReader;
   nftMetadataReader?: NftMetadataReader;
   mediaUploader?: MediaUploader;
+  /** Opt-in local test prover supplied by the host. */
+  requestLocalVaultProof?: LocalVaultProofRequester;
   /** Host-reviewed deployment pins. Artifact declarations never grant approval. */
   nftAccountWithdrawalPolicies?: readonly NftAccountWithdrawalPolicy[];
   /** Chain-specific permission selected by the host for verified artifact bytes. */
@@ -106,7 +109,7 @@ function getPreviewOracleEndpoint(extraConfig: Record<string, unknown> | undefin
   return typeof endpoint === "string" ? endpoint : undefined;
 }
 
-export function VaultRuntimeProvider({ children, manifest, i18n, runtimeContext: runtimeOverrides, hostRuntimeResult, locale = "en", oracleReader, nftMetadataReader, mediaUploader, nftAccountWithdrawalPolicies = EMPTY_NFT_ACCOUNT_POLICIES, contractTargetPolicy = "strict", vaultAssembly }: RuntimeProviderProps) {
+export function VaultRuntimeProvider({ children, manifest, i18n, runtimeContext: runtimeOverrides, hostRuntimeResult, locale = "en", oracleReader, nftMetadataReader, mediaUploader, requestLocalVaultProof: hostLocalVaultProofRequester, nftAccountWithdrawalPolicies = EMPTY_NFT_ACCOUNT_POLICIES, contractTargetPolicy = "strict", vaultAssembly }: RuntimeProviderProps) {
   const [version, setVersion] = useState(0);
   const [messages, setMessages] = useState<ToastItem[]>([]);
   const toastTimersRef = useRef<Map<number, number>>(new Map());
@@ -565,6 +568,11 @@ export function VaultRuntimeProvider({ children, manifest, i18n, runtimeContext:
     sendTransaction: async () => { throw new Error("Raw transactions require a reviewed standalone App."); },
   }, { chainId, manifest, writableChains: [runtimeContext.chainId], i18n: i18nApi, notify, readIpfsText, binanceTokenMarket }), [chainRuntime, manifest, runtimeContext.chainId, i18nApi, notify, readIpfsText, binanceTokenMarket, simulateContract, writeContract]);
 
+  const requestLocalVaultProof = useMemo(
+    () => createLocalVaultProofRequester(hostLocalVaultProofRequester),
+    [hostLocalVaultProofRequester],
+  );
+
   const sdk = useMemo<FlapVaultSdk>(
     () => ({
       forChain,
@@ -586,13 +594,14 @@ export function VaultRuntimeProvider({ children, manifest, i18n, runtimeContext:
       ...binanceTokenMarket,
       readIpfsText,
       readNftMetadata,
+      ...(requestLocalVaultProof ? { requestLocalVaultProof } : {}),
       uploadImage,
       uploadText,
       refetch,
       refetchNonce: version,
       openExplorerTx,
     }),
-    [forChain, getBlockNumber, getContractEvents, getGasPrice, i18nApi, notify, openExplorerTx, resolveContract, readContract, readNftMetadata, readOracle, readFsi, binanceTokenMarket, readIpfsText, refetch, componentContext, simulateContract, uploadImage, uploadText, version, waitForTx, wallet, withdrawNftAccount, writeContract],
+    [forChain, getBlockNumber, getContractEvents, getGasPrice, i18nApi, notify, openExplorerTx, resolveContract, readContract, readNftMetadata, readOracle, readFsi, binanceTokenMarket, readIpfsText, refetch, requestLocalVaultProof, componentContext, simulateContract, uploadImage, uploadText, version, waitForTx, wallet, withdrawNftAccount, writeContract],
   );
 
   return (

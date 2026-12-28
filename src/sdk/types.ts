@@ -2,6 +2,7 @@ import type { BinanceTokenMarketSdk } from "./binanceTokenMarketData";
 import type { ManifestResolvedContract, ResolvedContractHandle } from "./resolvedContractTypes";
 import type { ManifestNftAccountWithdrawal, NftAccountWithdrawalRequest, NftAccountWithdrawalReceipt } from "./nftAccountTypes";
 import type { Abi, PublicClient } from "viem";
+import type { LocalVaultProofRequester } from "./localVaultProof";
 
 export type Address = `0x${string}`;
 
@@ -486,6 +487,8 @@ export interface FlapVaultSdk extends BinanceTokenMarketSdk {
   /** Reads at most 256 KiB of UTF-8 text/JSON from platform-owned IPFS gateways. CID and path may be dynamic. */
   readIpfsText(cid: string, path?: string): Promise<string>;
   readNftMetadata(request: NftMetadataReadRequest): Promise<NftMetadataSnapshot>;
+  /** Optional host-owned test-vector prover that returns public proof fields. */
+  requestLocalVaultProof?: LocalVaultProofRequester;
   /** Uploads PNG/JPEG/GIF/WebP (up to 3 MiB) and returns the file CID. */
   uploadImage(file: Blob, options?: MediaUploadOptions): Promise<IpfsUploadResult>;
   /** Uploads UTF-8 plain text (up to 256 KiB) and returns the file CID. */

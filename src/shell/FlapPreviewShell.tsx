@@ -31,6 +31,7 @@ import { useLang } from "@/src/i18n/useLang";
 import { Card, CardContent, CardHeader, CardTitle } from "@/src/ui/Card";
 import { FlapNavbar } from "./FlapNavbar";
 import { ManifestPanel } from "./ManifestPanel";
+import { LocalVaultProverDemo, LocalVaultProverDialog, useLocalVaultProverPreview } from "./LocalVaultProverPreview";
 import { getDefaultVaultPreviewTokenAddress, PREVIEW_TOKEN_ADDRESS, PREVIEW_TOKEN_IMAGE_URL, PREVIEW_VAULT_ADDRESS } from "./previewCoinDetail";
 import { getPreviewRuntimeDefaults } from "./previewRuntimeDefaults";
 
@@ -39,6 +40,7 @@ interface FlapPreviewShellProps {
   manifest: VaultManifest;
   i18n: Record<string, Record<string, string>>;
   children: ReactNode;
+  localVaultProverEnabled?: boolean;
 }
 
 type SearchParamsLike = Pick<URLSearchParams, "get">;
@@ -313,9 +315,11 @@ function buildPreviewHostContext(
   return renderSurface ? { ...host, renderSurface } : host;
 }
 
-export function FlapPreviewShell({ folderName, manifest, i18n, children }: FlapPreviewShellProps) {
+export function FlapPreviewShell({ folderName, manifest, i18n, children, localVaultProverEnabled }: FlapPreviewShellProps) {
   const { languageCode } = useLang();
   const searchParams = useSearchParams();
+  const showLocalVaultProver = localVaultProverEnabled === true && searchParams.get("localProver") === "1";
+  const localVaultProver = useLocalVaultProverPreview(showLocalVaultProver);
   const connectedChainId = useChainId();
   const previewDefaults = getPreviewRuntimeDefaults(folderName);
   const defaultChainId = previewDefaults?.chainId ?? manifest.match.bindings[0]?.chainId ?? 56;
@@ -484,12 +488,16 @@ export function FlapPreviewShell({ folderName, manifest, i18n, children }: FlapP
       hostRuntimeResult={hostRuntime}
       locale={languageCode}
       oracleReader={createLocalOracleReader()}
+      requestLocalVaultProof={localVaultProver.requestLocalVaultProof}
     >
       <div className="min-h-screen bg-background">
         <FlapNavbar manifest={manifest} />
         <div className={isFullscreenLayout ? undefined : "xl:pr-[408px]"}>
           <div>
-            <PreviewTaxInfoFrame fullscreen={isFullscreenLayout}>{children}</PreviewTaxInfoFrame>
+            <PreviewTaxInfoFrame fullscreen={isFullscreenLayout}>
+              {showLocalVaultProver ? <LocalVaultProverDemo language={languageCode} /> : null}
+              {children}
+            </PreviewTaxInfoFrame>
           </div>
         </div>
         <ManifestPanel
@@ -508,6 +516,9 @@ export function FlapPreviewShell({ folderName, manifest, i18n, children }: FlapP
           hostOverrideActive={hostOverrideActive}
         />
       </div>
+      {localVaultProver.request ? (
+        <LocalVaultProverDialog language={languageCode} request={localVaultProver.request} finish={localVaultProver.finish} />
+      ) : null}
     </VaultRuntimeProvider>
   );
 }

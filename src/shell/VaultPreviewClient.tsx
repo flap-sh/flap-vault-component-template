@@ -21,7 +21,7 @@ interface LoadedVault {
   i18n: Record<string, Record<string, string>>;
 }
 
-export function VaultPreviewClient({ folderName }: { folderName: string }) {
+export function VaultPreviewClient({ folderName, localVaultProverEnabled }: { folderName: string; localVaultProverEnabled?: boolean }) {
   const { lang } = useLang();
   const searchParams = useSearchParams();
   const pathname = usePathname();
@@ -82,10 +82,11 @@ export function VaultPreviewClient({ folderName }: { folderName: string }) {
     </>;
   }
   const Shell = isStandaloneMiniApp(manifest) ? StandaloneAppPreviewShell : manifest.mode === "mini-app" ? MiniAppPreviewShell : FlapPreviewShell;
+  const proverProps = Shell === FlapPreviewShell ? { localVaultProverEnabled } : {};
   return (
     <>
     {hasLaunchConfig ? <PreviewSurfaceNav active={requestedSurface} /> : null}
-    <Shell folderName={folderName} manifest={manifest} i18n={i18n}>
+    <Shell folderName={folderName} manifest={manifest} i18n={i18n} {...proverProps}>
       <Component />
     </Shell>
     </>

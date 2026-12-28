@@ -17,6 +17,6 @@ function PreviewLoading() {
   );
 }
 
-export function VaultPreviewClientNoSsr({ folderName }: { folderName: string }) {
-  return <DynamicVaultPreviewClient folderName={folderName} />;
+export function VaultPreviewClientNoSsr({ folderName, localVaultProverEnabled }: { folderName: string; localVaultProverEnabled?: boolean }) {
+  return <DynamicVaultPreviewClient folderName={folderName} localVaultProverEnabled={localVaultProverEnabled} />;
 }

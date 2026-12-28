@@ -1,0 +1,28 @@
+export const previewProverCopy = {
+  en: {
+    title: "Local test prover",
+    description: "Select a JSON test vector to generate the requested proof in this browser.",
+    file: "Test vector (JSON)",
+    generate: "Generate public proof",
+    ready: "Select a JSON test vector to begin.",
+    selected: "Test vector ready.",
+    running: "Generating and verifying the proof…",
+    invalid: "Select a valid JSON test vector for this action.",
+    failed: "Proof generation or verification failed.",
+    done: "Proof verified locally.",
+    unavailable: "The local prover assets are unavailable.",
+  },
+  zh: {
+    title: "本地证明测试",
+    description: "选择 JSON 测试向量，在浏览器内生成当前操作的证明。",
+    file: "测试向量（JSON）",
+    generate: "生成公开证明",
+    ready: "请选择 JSON 测试向量。",
+    selected: "测试向量已就绪。",
+    running: "正在生成并验证证明…",
+    invalid: "请选择适用于此操作的 JSON 测试向量。",
+    failed: "证明生成或验证失败。",
+    done: "证明已通过本地验证。",
+    unavailable: "本地证明资源不可用。",
+  },
+} as const;

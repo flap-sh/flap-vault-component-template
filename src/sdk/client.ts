@@ -25,6 +25,7 @@ export * from "./erc20";
 export * from "./format";
 export * from "./ipfsImage";
 export * from "./launchConfig";
+export type { LocalVaultProofKind, LocalVaultProofResult } from "./localVaultProof";
 export * from "./mediaUpload";
 export * from "./nftMetadata";
 export * from "./oracle";
