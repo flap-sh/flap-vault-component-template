@@ -35,7 +35,8 @@ import { createBinanceTokenMarketSdk } from "./binanceTokenMarketData";
 import { createIpfsTextReader } from "./ipfsText";
 import { createLocalNftMetadataReader, nftTokenUriAbi, vaultV2NftAbi } from "./nftMetadata";
 import { RuntimeContext } from "./runtimeStore";
-import { isValidAddress, ZERO_ADDRESS } from "./taxInfo";
+import { isValidAddress, resolveManifestBinding, ZERO_ADDRESS } from "./taxInfo";
+import { createZamaEncryptor, type ZamaEncrypt } from "./zamaEncryption";
 import { resolveSafeContractWriteFeeOverrides } from "./contractWriteFees";
 import { readContractEventsInBlockRanges } from "./contractEvents";
 import { createResolvedContractRuntime } from "./resolvedContracts";
@@ -65,6 +66,8 @@ export interface RuntimeProviderProps {
   oracleReader?: OracleReader;
   nftMetadataReader?: NftMetadataReader;
   mediaUploader?: MediaUploader;
+  /** Host opt-in. The sample mode is for an isolated, synthetic preview only. */
+  zamaEncryption?: { mode: "wallet" | "sample"; encrypt: ZamaEncrypt };
   /** Host-reviewed deployment pins. Artifact declarations never grant approval. */
   nftAccountWithdrawalPolicies?: readonly NftAccountWithdrawalPolicy[];
   /** Chain-specific permission selected by the host for verified artifact bytes. */
@@ -106,7 +109,7 @@ function getPreviewOracleEndpoint(extraConfig: Record<string, unknown> | undefin
   return typeof endpoint === "string" ? endpoint : undefined;
 }
 
-export function VaultRuntimeProvider({ children, manifest, i18n, runtimeContext: runtimeOverrides, hostRuntimeResult, locale = "en", oracleReader, nftMetadataReader, mediaUploader, nftAccountWithdrawalPolicies = EMPTY_NFT_ACCOUNT_POLICIES, contractTargetPolicy = "strict", vaultAssembly }: RuntimeProviderProps) {
+export function VaultRuntimeProvider({ children, manifest, i18n, runtimeContext: runtimeOverrides, hostRuntimeResult, locale = "en", oracleReader, nftMetadataReader, mediaUploader, zamaEncryption, nftAccountWithdrawalPolicies = EMPTY_NFT_ACCOUNT_POLICIES, contractTargetPolicy = "strict", vaultAssembly }: RuntimeProviderProps) {
   const [version, setVersion] = useState(0);
   const [messages, setMessages] = useState<ToastItem[]>([]);
   const toastTimersRef = useRef<Map<number, number>>(new Map());
@@ -565,9 +568,43 @@ export function VaultRuntimeProvider({ children, manifest, i18n, runtimeContext:
     sendTransaction: async () => { throw new Error("Raw transactions require a reviewed standalone App."); },
   }, { chainId, manifest, writableChains: [runtimeContext.chainId], i18n: i18nApi, notify, readIpfsText, binanceTokenMarket }), [chainRuntime, manifest, runtimeContext.chainId, i18nApi, notify, readIpfsText, binanceTokenMarket, simulateContract, writeContract]);
 
+  const currentEncryptor = useRef<FlapVaultSdk["encryptUint64"]>(undefined);
+  const { chainId, vaultAddress } = runtimeContext;
+  const zamaMode = zamaEncryption?.mode;
+  const encryptInput = zamaEncryption?.encrypt;
+  const sample = zamaMode === "sample";
+  const hasPreviewWallet = Boolean(runtimeOverrides?.previewWallet);
+  const sender = sample ? runtimeOverrides?.previewWallet?.address : accountAddress;
+  const senderChainId = sample ? runtimeOverrides?.previewWallet?.chainId : connectedChainId;
+  const senderConnected = sample ? runtimeOverrides?.previewWallet?.isConnected : isConnected;
+  const boundVault = Boolean(zamaMode && !manifest.mode && resolveManifestBinding(manifest, runtimeContext));
+  const encryptUint64 = useMemo(() => {
+    if (!encryptInput || !boundVault || chainId !== 97 || vaultAddress === ZERO_ADDRESS) return;
+    if (sample !== hasPreviewWallet || !senderConnected || !sender || senderChainId !== chainId) return;
+
+    const encrypt = createZamaEncryptor({
+      chainId,
+      vaultAddress,
+      isCurrent: () => currentEncryptor.current === encrypt,
+      getSender: async () => {
+        if (sample) return sender;
+        if (!currentContractRuntime.current) throw new Error("zama/wallet-unavailable");
+        return currentContractRuntime.current.assertWallet(sender);
+      },
+      encrypt: encryptInput,
+    });
+    return encrypt;
+  }, [boundVault, chainId, encryptInput, hasPreviewWallet, sample, sender, senderChainId, senderConnected, vaultAddress]);
+
+  useEffect(() => {
+    currentEncryptor.current = encryptUint64;
+    return () => { currentEncryptor.current = undefined; };
+  }, [encryptUint64]);
+
   const sdk = useMemo<FlapVaultSdk>(
     () => ({
       forChain,
+      encryptUint64,
       context: componentContext,
       i18n: i18nApi,
       notify,
@@ -592,7 +629,7 @@ export function VaultRuntimeProvider({ children, manifest, i18n, runtimeContext:
       refetchNonce: version,
       openExplorerTx,
     }),
-    [forChain, getBlockNumber, getContractEvents, getGasPrice, i18nApi, notify, openExplorerTx, resolveContract, readContract, readNftMetadata, readOracle, readFsi, binanceTokenMarket, readIpfsText, refetch, componentContext, simulateContract, uploadImage, uploadText, version, waitForTx, wallet, withdrawNftAccount, writeContract],
+    [forChain, encryptUint64, getBlockNumber, getContractEvents, getGasPrice, i18nApi, notify, openExplorerTx, resolveContract, readContract, readNftMetadata, readOracle, readFsi, binanceTokenMarket, readIpfsText, refetch, componentContext, simulateContract, uploadImage, uploadText, version, waitForTx, wallet, withdrawNftAccount, writeContract],
   );
 
   return (

@@ -71,7 +71,8 @@ async function main() {
     await writeFile(path.join(stagingRoot, "package.json"), '{"name":"flap-runtime-canary-install","private":true}\n');
     execFileSync(
       npmCommand(),
-      ["install", "--ignore-scripts", "--no-package-lock", "--no-save", "--legacy-peer-deps", tarballPath],
+      // Only the runtime directory is copied into the consumer, so keep dependencies inside it.
+      ["install", "--install-strategy=nested", "--ignore-scripts", "--no-package-lock", "--no-save", "--legacy-peer-deps", tarballPath],
       {
         cwd: stagingRoot,
         env: {

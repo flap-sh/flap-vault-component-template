@@ -1,0 +1,32 @@
+import { createConfig, MemoryStorage, ZamaSDK } from "@zama-fhe/sdk";
+import { bscTestnet } from "@zama-fhe/sdk/chains";
+import { ViemProvider } from "@zama-fhe/sdk/viem";
+import { web } from "@zama-fhe/sdk/web";
+import { createPublicClient, http } from "viem";
+import type { ZamaInput } from "./zamaEncryption";
+
+const timeout = 180_000;
+const publicClient = createPublicClient({ transport: http(bscTestnet.network), ccipRead: false });
+
+function createBrowserSdk() {
+  return new ZamaSDK(createConfig({
+    chains: [bscTestnet],
+    provider: new ViemProvider({ publicClient }),
+    storage: new MemoryStorage(),
+    telemetry: "off",
+    relayers: { [bscTestnet.id]: web({ offloadEncrypt: "auto", timeout }) },
+  }));
+}
+
+// Reuse public keys and the worker. Each call binds fresh input to its own account and Vault.
+let sdk: ReturnType<typeof createBrowserSdk> | undefined;
+
+export async function encryptZamaInput({ sender, vaultAddress, value }: ZamaInput) {
+  if (bscTestnet.id !== 97 || await publicClient.getChainId() !== 97) throw new Error("zama/wrong-chain");
+  sdk ??= createBrowserSdk();
+  return sdk.encrypt({
+    contractAddress: vaultAddress,
+    userAddress: sender,
+    values: [{ type: "euint64", value }],
+  }, { timeout });
+}

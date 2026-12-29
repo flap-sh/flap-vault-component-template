@@ -1,0 +1,36 @@
+{
+  "en": {
+    "title": "Zama offer encryption",
+    "network": "BSC Testnet · 97",
+    "description": "Encrypt a sample price in your browser using a randomly generated test address. This demo does not sign or send transactions.",
+    "price": "Sample price in ticks · euint64",
+    "fixture": "Closed round 2 · Lock 165",
+    "encrypt": "Encrypt sample price",
+    "pending": "Encrypting…",
+    "unavailable": "This runtime does not support sample encryption.",
+    "failed": "Could not prepare the encrypted offer. Check your connection and try again.",
+    "ready": "Encryption complete. The example call is ready to inspect.",
+    "handle": "Ciphertext handle",
+    "proof": "Input proof",
+    "bytes": "{count} bytes",
+    "calldata": "Unsigned example calldata",
+    "method": "registerEncryptedOffer(2, 165, encryptedAsk, inputProof)"
+  },
+  "zh": {
+    "title": "Zama 报价加密",
+    "network": "BSC 测试网 · 97",
+    "description": "使用随机生成的测试地址，在浏览器中加密示例报价。演示不会签名或发送交易。",
+    "price": "示例报价（ticks）· euint64",
+    "fixture": "第 2 轮已结束 · 锁仓编号 165",
+    "encrypt": "加密示例报价",
+    "pending": "正在加密…",
+    "unavailable": "当前运行环境不支持示例加密。",
+    "failed": "无法生成加密报价，请检查网络连接后重试。",
+    "ready": "加密完成，可以查看示例调用数据。",
+    "handle": "密文标识",
+    "proof": "输入证明",
+    "bytes": "{count} 字节",
+    "calldata": "未签名的示例调用数据",
+    "method": "registerEncryptedOffer(2, 165, encryptedAsk, inputProof)"
+  }
+}

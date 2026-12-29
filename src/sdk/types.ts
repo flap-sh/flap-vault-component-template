@@ -467,6 +467,8 @@ export interface FlapVaultSdk extends BinanceTokenMarketSdk {
   i18n: FlapI18n;
   notify: FlapNotify;
   wallet: FlapWallet;
+  /** Opt-in BSC testnet Vault encryption. Submit the pair together from the same wallet. */
+  encryptUint64?(value: bigint): Promise<{ handle: `0x${string}`; inputProof: `0x${string}` }>;
   /** Returns the current legacy gas-price suggestion for the runtime chain. */
   getGasPrice(): Promise<bigint>;
   /** Returns the latest block number visible to the runtime chain client. */

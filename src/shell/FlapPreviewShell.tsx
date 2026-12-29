@@ -1,6 +1,7 @@
 "use client";
 
 import { VaultRuntimeProvider } from "@/src/sdk/host";
+import { encryptZamaUint64 } from "@/src/sdk/zama";
 
 import { ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
@@ -475,6 +476,9 @@ export function FlapPreviewShell({ folderName, manifest, i18n, children }: FlapP
     [connectedChainId, hostRuntime, manifest, runtimeContextOverrides],
   );
   const isFullscreenLayout = manifest.layout === "fullscreen";
+  const localZama = process.env.NODE_ENV === "development" && searchParams.get("localZama") === "1"
+    && typeof window !== "undefined" && ["127.0.0.1", "localhost", "[::1]"].includes(window.location.hostname)
+    && !manifestBindingMismatch && !runtimeContextOverrides.previewWallet;
 
   return (
     <VaultRuntimeProvider
@@ -484,6 +488,7 @@ export function FlapPreviewShell({ folderName, manifest, i18n, children }: FlapP
       hostRuntimeResult={hostRuntime}
       locale={languageCode}
       oracleReader={createLocalOracleReader()}
+      zamaEncryption={localZama ? { mode: "wallet", encrypt: encryptZamaUint64 } : undefined}
     >
       <div className="min-h-screen bg-background">
         <FlapNavbar manifest={manifest} />

@@ -54,8 +54,8 @@ globalThis.hostContext=context;
 const i18n={en:{}};
 function Probe(){globalThis.sdk=useFlapSdk();globalThis.walletRuntime=useFlapWalletRuntime({connect:()=>{}});React.useEffect(()=>{globalThis.providerRenders=(globalThis.providerRenders||0)+1;});return globalThis.ipfsProps?React.createElement('div',{id:'ipfs-content'},React.createElement(IpfsText,{cid:ipfsProps.textCid,...ipfsProps.textOverrides}),React.createElement(IpfsImage,{cid:ipfsProps.imageCid,alt:'post',...ipfsProps.imageOverrides})):null;}
 const root=createRoot(document.getElementById('root'));
-globalThis.renderProvider=(nextContext=context)=>{context=nextContext;globalThis.hostContext=context;root.render(React.createElement(VaultRuntimeProvider,{manifest,i18n,runtimeContext:context},React.createElement(Probe)));};
-globalThis.rerenderProvider=async(nextContext=context)=>{const before=globalThis.providerRenders;renderProvider(nextContext);while(globalThis.providerRenders===before)await new Promise(requestAnimationFrame);};
+globalThis.renderProvider=(nextContext=context,options={})=>{context=nextContext;globalThis.hostContext=context;root.render(React.createElement(VaultRuntimeProvider,{manifest,i18n,runtimeContext:context,...options},React.createElement(Probe)));};
+globalThis.rerenderProvider=async(nextContext=context,options={})=>{const before=globalThis.providerRenders;renderProvider(nextContext,options);while(globalThis.providerRenders===before)await new Promise(requestAnimationFrame);};
 globalThis.readOwner=(read=sdk.readContract,address=context.host.taxInfo.quoteToken,extra={})=>read({address,abi:parseAbi(['function owner() view returns(address)']),functionName:'owner',...extra});
 globalThis.encodeOwner=(owner)=>encodeFunctionResult({abi:parseAbi(['function owner() view returns(address)']),functionName:'owner',result:owner});
 globalThis.testWrite=async()=>{const handle=await sdk.resolveContract('position',[1n]);const prepared=await sdk.simulateContract({contract:handle,abi:parseAbi(['function claim(uint256 amount)']),functionName:'claim',args:[1n]});return sdk.writeContract(prepared.request);};
@@ -401,6 +401,45 @@ export const getWalletClient=async()=>globalThis.env.walletClient;export const s
  await new Promise(r=>server.listen(0,'127.0.0.1',r));
  browser=await chromium.launch({headless:true});const page=await browser.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
  await page.goto(`http://127.0.0.1:${server.address().port}`);await page.waitForFunction(()=>globalThis.sdk);
+ const zama = await page.evaluate(async () => {
+   const original = hostContext;
+   const vaultAddress = "0x" + "ab".repeat(20);
+   const context = { chainId: 97, vaultAddress };
+   const manifest = { ...hostManifest, match: { bindings: [{ chainId: 97, vaultAddresses: [vaultAddress] }] } };
+   const inputs = [];
+   const adapter = {
+     mode: "wallet",
+     encrypt: async input => {
+       inputs.push(input);
+       return { encryptedValues: ["0x" + "ab".repeat(32)], inputProof: "0x0102" };
+     },
+   };
+   async function render(runtimeContext, zamaEncryption) {
+     await rerenderProvider(runtimeContext, { manifest, zamaEncryption });
+     return sdk.encryptUint64;
+   }
+   const wrongChain = await render(context, adapter);
+   env.state.chain = 97;
+   const disabled = await render(context);
+   const wrongVault = await render({ ...context, vaultAddress: original.vaultAddress }, adapter);
+   const spoof = await render({ ...context, previewWallet: { address: env.state.user, chainId: 97, isConnected: true } }, adapter);
+   const encrypt = await render(context, adapter);
+   const result = await encrypt(12345n);
+   const sameBinding = await render({ ...context }, adapter) === encrypt;
+   env.state.chain = 56;
+   const staleRejected = await encrypt(12345n).then(() => false, () => true);
+   await rerenderProvider(original);
+   return {
+     unavailable: [wrongChain, disabled, wrongVault, spoof].every(method => method === undefined),
+     sameBinding, staleRejected, inputs, result, sender: env.state.user, vaultAddress, sends: env.state.sends,
+   };
+ });
+ assert.equal(zama.unavailable, true);
+ assert.equal(zama.sameBinding, true);
+ assert.equal(zama.staleRejected, true);
+ assert.equal(zama.sends, 0);
+ assert.deepEqual(zama.inputs, [{ sender: zama.sender, vaultAddress: zama.vaultAddress, value: 12345n }]);
+ assert.deepEqual(zama.result, { handle: "0x" + "ab".repeat(32), inputProof: "0x0102" });
  const identity=await page.evaluate(async()=>{const first=sdk;sdk.notify.info('test');await new Promise(r=>setTimeout(r,30));return sdk===first;});assert(identity,'Provider notification must not rebuild SDK when default policies are absent');
  const receipts=await page.evaluate(async()=>{
   const hash='0x'+'ab'.repeat(32);

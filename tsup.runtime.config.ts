@@ -15,6 +15,7 @@ export default defineConfig({
     sdk: "src/sdk/client.ts",
     host: "src/sdk/hostCore.ts",
     "host-client": "src/sdk/hostClient.ts",
+    zama: "src/sdk/zama.ts",
     server: "src/sdk/server.ts",
     ui: "src/ui/public.ts",
   },

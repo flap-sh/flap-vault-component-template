@@ -14,7 +14,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 const DEFAULT_PACKAGE_DIR = path.join(ROOT, "dist", "vault-runtime");
 const EXPECTED_PACKAGE_NAME = "@flapsdk/vault-runtime";
-const EXPECTED_EXPORTS = ["./sdk", "./ui", "./host", "./server", "./runtime-contract", "./package.json"];
+const EXPECTED_EXPORTS = ["./sdk", "./ui", "./host", "./server", "./zama", "./runtime-contract", "./package.json"];
 const EXPECTED_FILES = ["sdk.js", "sdk.d.mts", "host.js", "host.d.mts", "server.js", "server.d.mts", "ui.js", "ui.d.mts", "package.json", "runtime-contract.json", "README.md"];
 
 async function ensureFile(filePath) {
@@ -144,6 +144,13 @@ async function main() {
     encoding: "utf8",
   }).trim();
   assertRuntimePackageIdentity({ manifest, runtimeContract, rootVersion: rootPackage.version, gitHead, mode });
+  if (runtimeContract.sdkFeatures?.zamaUint64 !== 1) throw new Error("Missing Vault Zama encryption capability.");
+  if (manifest.optionalDependencies?.["@zama-fhe/sdk"] !== rootPackage.dependencies["@zama-fhe/sdk"]) {
+    throw new Error("Missing or mismatched Zama runtime dependency.");
+  }
+  const zama = await import(pathToFileURL(path.join(packageDir, "zama.js")).href);
+  if (typeof zama.encryptZamaUint64 !== "function") throw new Error("Missing Zama host adapter.");
+  await ensureFile(path.join(packageDir, "zama.d.mts"));
 
   for (const key of EXPECTED_EXPORTS) {
     if (!(key in manifest.exports)) {
@@ -359,6 +366,7 @@ async function main() {
     throw new Error("Controlled image/text upload handler is missing from the runtime server export.");
   }
   const sdkTypes = await readDeclarationGraph(path.join(packageDir, "sdk.d.mts"));
+  if (!sdkTypes.includes("encryptUint64?(")) throw new Error("Missing Vault encryption method in the shared SDK types.");
   if (!sdkTypes.includes("encodeVaultAssemblyFarmCode")) {
     throw new Error("Vault assembly farm code encoding is missing from the public SDK types.");
   }
