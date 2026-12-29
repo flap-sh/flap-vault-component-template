@@ -3,7 +3,7 @@ import type { ManifestResolvedContract, ResolvedContractHandle } from "./resolve
 import type { ManifestNftAccountWithdrawal, NftAccountWithdrawalRequest, NftAccountWithdrawalReceipt } from "./nftAccountTypes";
 import type { Abi, PublicClient } from "viem";
 import type { LocalVaultProofRequester } from "./localVaultProof";
-import type { LocalVaultActionExecutor } from "./localVaultAction";
+import type { LocalVaultActionExecutor, LocalVaultActionKind } from "./localVaultAction";
 
 export type Address = `0x${string}`;
 
@@ -237,6 +237,8 @@ export interface VaultManifest {
   };
   mode?: VaultManifestMode;
   capabilities?: VaultManifestCapability[];
+  /** Requests host-mediated Vault actions for Flap deployment review. */
+  localVaultActions?: LocalVaultActionKind[];
   /** Omitted manifests keep the legacy vault-ui-only behavior. */
   surfaces?: VaultArtifactSurface[];
   layout?: VaultManifestLayout;
@@ -490,7 +492,7 @@ export interface FlapVaultSdk extends BinanceTokenMarketSdk {
   readNftMetadata(request: NftMetadataReadRequest): Promise<NftMetadataSnapshot>;
   /** Optional host-owned test-vector prover that returns public proof fields. */
   requestLocalVaultProof?: LocalVaultProofRequester;
-  /** Opens a host-confirmed Vault action and returns its public transaction receipt. */
+  /** Opens a host-confirmed Vault action and returns only its safe public status. */
   executeLocalVaultAction?: LocalVaultActionExecutor;
   /** Uploads PNG/JPEG/GIF/WebP (up to 3 MiB) and returns the file CID. */
   uploadImage(file: Blob, options?: MediaUploadOptions): Promise<IpfsUploadResult>;

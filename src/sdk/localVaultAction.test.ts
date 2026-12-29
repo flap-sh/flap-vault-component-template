@@ -1,90 +1,115 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 // @ts-expect-error Node's type-stripping runner requires the source extension.
-import { createLocalVaultActionExecutor, type LocalVaultActionKind, type LocalVaultActionResult } from "./localVaultAction.ts";
+import { createLocalVaultActionExecutor, resolveLocalVaultActionKinds, type LocalVaultActionApproval, type LocalVaultActionKind, type LocalVaultActionResult } from "./localVaultAction.ts";
 
-function receipt(kind: LocalVaultActionKind): LocalVaultActionResult {
-  return {
-    kind,
-    transactionHash: `0x${"ab".repeat(32)}`,
-    amountWei: kind === "draw" ? "0" : "1000000000000000000",
-    blockNumber: "123456",
-    status: "success",
-  };
-}
+const allKinds = ["shield", "exit", "draw", "settle", "claim"] as const;
+const context = {
+  chainId: 56,
+  factoryAddress: "0x1000000000000000000000000000000000000001",
+  tokenAddress: "0x1000000000000000000000000000000000000002",
+  vaultAddress: "0x10000000000000000000000000000000000000c3",
+} as const;
+const approval: LocalVaultActionApproval = {
+  artifactId: "vaultui-approval-fixture",
+  ...context,
+  vaultAddress: "0x10000000000000000000000000000000000000C3",
+  kinds: ["exit", "draw"],
+};
+
+test("requires matching host approval and an explicit artifact declaration", () => {
+  const manifest = { artifactId: approval.artifactId, localVaultActions: ["exit", "shield"] as LocalVaultActionKind[] };
+  assert.deepEqual(resolveLocalVaultActionKinds(manifest, context), []);
+  assert.deepEqual(resolveLocalVaultActionKinds({ artifactId: approval.artifactId }, context, approval), []);
+  assert.deepEqual(resolveLocalVaultActionKinds({ ...manifest, mode: "mini-app" }, context, approval), []);
+  assert.deepEqual(resolveLocalVaultActionKinds({ ...manifest, artifactId: "different-artifact" }, context, approval), []);
+  for (const binding of [
+    { chainId: 97 },
+    { factoryAddress: context.vaultAddress },
+    { tokenAddress: context.factoryAddress },
+    { vaultAddress: context.tokenAddress },
+  ]) {
+    assert.deepEqual(resolveLocalVaultActionKinds(manifest, { ...context, ...binding }, approval), []);
+  }
+  assert.deepEqual(resolveLocalVaultActionKinds(manifest, context, approval), ["exit"]);
+});
 
 test("only an injected host can run the action, and it receives only the kind", async () => {
-  assert.equal(createLocalVaultActionExecutor(undefined), undefined);
+  assert.equal(createLocalVaultActionExecutor(undefined, allKinds), undefined);
+  assert.equal(createLocalVaultActionExecutor(async (kind) => ({ kind, status: "success" }), []), undefined);
 
   const received: unknown[][] = [];
   const run = createLocalVaultActionExecutor(async (...args) => {
     received.push(args);
-    return { ...receipt(args[0]), extra: "host-only" };
-  });
+    return {
+      kind: args[0],
+      status: "success",
+      transactionHash: "host-only",
+      amountWei: "100",
+      blockNumber: "123",
+      receipt: {},
+    };
+  }, allKinds);
   assert.ok(run);
 
   for (const args of [
-    [], ["refund"], [{ kind: "exit" }], ["exit", { extra: "component input" }],
+    [], ["refund"], [{ kind: "exit" }], ["exit", { recipient: "component input" }],
     ["settle", { extra: "component input" }], ["claim", { extra: "component input" }],
   ]) {
     await assert.rejects(Reflect.apply(run, undefined, args), { message: "local-vault-action/invalid-kind" });
   }
-  assert.deepEqual(await run("shield"), receipt("shield"));
-  assert.deepEqual(await run("exit"), receipt("exit"));
-  assert.deepEqual(await run("draw"), receipt("draw"));
-  assert.deepEqual(await run("settle"), receipt("settle"));
-  assert.deepEqual(await run("claim"), receipt("claim"));
-  assert.deepEqual(received, [["shield"], ["exit"], ["draw"], ["settle"], ["claim"]]);
+  for (const kind of allKinds) {
+    assert.deepEqual(await run(kind), { kind, status: "success" });
+  }
+  assert.deepEqual(received, allKinds.map((kind) => [kind]));
 });
 
-test("accepts a draw receipt without a payout and requires positive settlement and claim amounts", async () => {
-  const draw = createLocalVaultActionExecutor(async () => receipt("draw"));
-  assert.ok(draw);
-  assert.deepEqual(await draw("draw"), receipt("draw"));
-  for (const kind of ["settle", "claim"] as const) {
-    const run = createLocalVaultActionExecutor(async () => ({ ...receipt(kind), amountWei: "0" }));
+test("returns an approved safe status without host fields", async () => {
+  for (const status of ["success", "submitted", "pending", "unknown", "cancelled", "busy", "stale", "invalid", "reverted"] as const) {
+    const run = createLocalVaultActionExecutor(async (kind) => ({
+      kind,
+      status,
+      get transactionHash() { throw new Error("This field must never be read"); },
+    }), allKinds);
     assert.ok(run);
-    await assert.rejects(run(kind), { message: "local-vault-action/invalid-result" });
+    assert.deepEqual(await run("exit"), { kind: "exit", status });
   }
 });
 
-test("returns only a matching, canonical, successful public receipt", async () => {
-  const result = receipt("shield");
-  const invalidResults = [
-    { kind: "exit" },
-    { transactionHash: "0x1234" },
-    { transactionHash: `0x${"xy".repeat(32)}` },
-    { transactionHash: result.transactionHash + "\n" },
-    { amountWei: "0" },
-    { amountWei: "01" },
-    { amountWei: 1n },
-    { amountWei: "1\n" },
-    { amountWei: (1n << 256n).toString() },
-    { blockNumber: "" },
-    { blockNumber: "-1" },
-    { blockNumber: 123456 },
-    { blockNumber: "0123456" },
-    { status: "reverted" },
-  ];
-  for (const fields of invalidResults) {
-    const run = createLocalVaultActionExecutor(async () => ({ ...result, ...fields }) as LocalVaultActionResult);
-    assert.ok(run);
-    await assert.rejects(run("shield"), { message: "local-vault-action/invalid-result" });
-  }
-  const run = createLocalVaultActionExecutor(async () => ({ ...result, blockNumber: "0" }));
+test("blocks competing and stale calls without invoking the host again", async () => {
+  let current = true;
+  let calls = 0;
+  let finish: ((result: LocalVaultActionResult) => void) | undefined;
+  const run = createLocalVaultActionExecutor((kind) => {
+    calls++;
+    return new Promise((resolve) => { finish = () => resolve({ kind, status: "success" }); });
+  }, ["shield", "draw"], () => current);
   assert.ok(run);
-  assert.deepEqual(await run("shield"), { ...result, blockNumber: "0" });
+
+  const pending = run("shield");
+  assert.deepEqual(await run("claim"), { kind: "claim", status: "invalid" });
+  assert.deepEqual(await run("draw"), { kind: "draw", status: "busy" });
+  current = false;
+  assert.deepEqual(await run("shield"), { kind: "shield", status: "stale" });
+  assert.ok(finish);
+  finish({ kind: "shield", status: "success" });
+  assert.deepEqual(await pending, { kind: "shield", status: "unknown" });
+  assert.equal(calls, 1);
 });
 
-test("projections sanitize failures during execution and while reading host output", async () => {
-  const failingHost = createLocalVaultActionExecutor(async () => {
-    throw new Error("host-only diagnostic");
-  });
-  const failingResult = createLocalVaultActionExecutor(async () => Object.defineProperty(receipt("shield"), "amountWei", {
+test("keeps uncertain outcomes non-retryable when the host fails", async () => {
+  const invalidResult = Object.defineProperty({ kind: "shield" }, "status", {
     get() { throw new Error("host-only diagnostic"); },
-  }));
-  for (const run of [failingHost, failingResult]) {
+  });
+  for (const getResult of [
+    () => undefined,
+    () => ({ kind: "exit", status: "success" }),
+    () => ({ kind: "shield", status: "host-only diagnostic" }),
+    () => invalidResult,
+    () => { throw new Error("host-only diagnostic"); },
+  ]) {
+    const run = createLocalVaultActionExecutor(async () => getResult() as LocalVaultActionResult, allKinds);
     assert.ok(run);
-    await assert.rejects(run("shield"), { message: "local-vault-action/execution-failed" });
+    assert.deepEqual(await run("shield"), { kind: "shield", status: "unknown" });
   }
 });

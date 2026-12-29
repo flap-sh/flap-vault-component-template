@@ -264,6 +264,38 @@ try {
   assert.equal(tokenPolicyCheck.issues.some((item) => item.ruleId === "manifest-binding/missing-test-token"), false);
   passed.push("binding-level tokenAddresses reference lists are allowed");
 
+  const localActionComponent = componentWithRiskBody(`  const sdk = useFlapSdk();
+  const phase = context.host?.marketPhase;
+  return <><StatusBadge>{riskLabel}</StatusBadge><button type="button" disabled={!phase} onClick={() => void sdk.executeLocalVaultAction?.("shield")}>{i18n.t("title")}</button></>;`);
+  const localActionSlug = `${FIXTURE_PREFIX}-local-action`;
+  writeVault(localActionSlug, {
+    manifest: baseManifest({ localVaultActions: ["shield"] }),
+    component: localActionComponent,
+  });
+  const localActionCheck = runVaultCheck(localActionSlug, { silent: true });
+  assertRule("host-mediated action declaration carries a review requirement", localActionCheck, "manual-review/local-vault-actions", "warning");
+  assertNoRule("declared Vault action satisfies source check", localActionCheck, "security/undeclared-local-vault-action", "blocking");
+  assert.deepEqual(localActionCheck.review.localVaultActions[0].kinds, ["shield"]);
+
+  const undeclaredActionSlug = `${FIXTURE_PREFIX}-undeclared-action`;
+  writeVault(undeclaredActionSlug, { component: localActionComponent });
+  assertRule("using a host-mediated action requires a declaration", runVaultCheck(undeclaredActionSlug, { silent: true }), "security/undeclared-local-vault-action", "blocking");
+
+  const mismatchedActionSlug = `${FIXTURE_PREFIX}-mismatched-action`;
+  writeVault(mismatchedActionSlug, { manifest: baseManifest({ localVaultActions: ["exit"] }), component: localActionComponent });
+  assertRule("the declared list must contain the action used in the component", runVaultCheck(mismatchedActionSlug, { silent: true }), "security/undeclared-local-vault-action", "blocking");
+
+  const rawProofSlug = `${FIXTURE_PREFIX}-raw-proof`;
+  writeVault(rawProofSlug, {
+    manifest: baseManifest({ localVaultActions: ["shield"] }),
+    component: localActionComponent.replace("sdk.executeLocalVaultAction", 'sdk["requestLocalVaultProof"]'),
+  });
+  assertRule("the raw proof preview remains host-only development tooling", runVaultCheck(rawProofSlug, { silent: true }), "security/local-vault-proof-preview-only", "blocking");
+
+  const invalidActionSlug = `${FIXTURE_PREFIX}-invalid-action`;
+  writeVault(invalidActionSlug, { manifest: baseManifest({ localVaultActions: ["shield", "shield"] }) });
+  assertRule("duplicate local Vault action kinds are blocked", runVaultCheck(invalidActionSlug, { silent: true }), "manifest-schema/invalid-local-vault-actions", "blocking");
+
   const invalidSyntaxSlug = `${FIXTURE_PREFIX}-invalid-syntax`;
   writeVault(invalidSyntaxSlug, {
     component: componentWithRiskBody(`  return (

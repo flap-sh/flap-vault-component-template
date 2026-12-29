@@ -488,6 +488,7 @@ export function FlapPreviewShell({ folderName, manifest, i18n, children, localVa
       hostRuntimeResult={hostRuntime}
       locale={languageCode}
       oracleReader={createLocalOracleReader()}
+      enableLocalVaultProofPreview={showLocalVaultProver}
       requestLocalVaultProof={localVaultProver.requestLocalVaultProof}
     >
       <div className="min-h-screen bg-background">

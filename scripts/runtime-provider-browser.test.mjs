@@ -56,6 +56,32 @@ function Probe(){globalThis.sdk=useFlapSdk();globalThis.walletRuntime=useFlapWal
 const root=createRoot(document.getElementById('root'));
 globalThis.renderProvider=(nextContext=context)=>{context=nextContext;globalThis.hostContext=context;root.render(React.createElement(VaultRuntimeProvider,{manifest,i18n,runtimeContext:context},React.createElement(Probe)));};
 globalThis.rerenderProvider=async(nextContext=context)=>{const before=globalThis.providerRenders;renderProvider(nextContext);while(globalThis.providerRenders===before)await new Promise(requestAnimationFrame);};
+globalThis.testLocalVaultActions=async()=>{
+  const initial={action:typeof sdk.executeLocalVaultAction,proof:typeof sdk.requestLocalVaultProof};
+  const localManifest={...manifest,localVaultActions:['exit']};
+  const approval={artifactId:manifest.artifactId,chainId:context.chainId,factoryAddress:context.factoryAddress,
+    tokenAddress:context.tokenAddress,vaultAddress:context.vaultAddress,kinds:['exit']};
+  const executeLocalVaultAction=async(kind)=>({kind,status:'success',transactionHash:a(32),blockNumber:100n,amountWei:1n});
+  const requestLocalVaultProof=async()=>{throw new Error('Unexpected raw proof request');};
+  const render=async(nextContext,localVaultActionApproval)=>{
+    const before=globalThis.providerRenders;
+    root.render(React.createElement(VaultRuntimeProvider,{manifest:localManifest,i18n,runtimeContext:nextContext,
+      executeLocalVaultAction,requestLocalVaultProof,localVaultActionApproval},React.createElement(Probe)));
+    while(globalThis.providerRenders===before)await new Promise(requestAnimationFrame);
+  };
+  await render(context);
+  const unapproved={action:typeof sdk.executeLocalVaultAction,proof:typeof sdk.requestLocalVaultProof};
+  await render(context,approval);
+  const execute=sdk.executeLocalVaultAction;
+  const approved=await execute('exit');
+  const undeclared=await execute('claim');
+  const rawWithApproval=typeof sdk.requestLocalVaultProof;
+  await render({...context,vaultAddress:a(37)},approval);
+  const mismatch=typeof sdk.executeLocalVaultAction;
+  const stale=await execute('exit');
+  await rerenderProvider();
+  return {initial,unapproved,approved,undeclared,rawWithApproval,mismatch,stale};
+};
 globalThis.readOwner=(read=sdk.readContract,address=context.host.taxInfo.quoteToken,extra={})=>read({address,abi:parseAbi(['function owner() view returns(address)']),functionName:'owner',...extra});
 globalThis.encodeOwner=(owner)=>encodeFunctionResult({abi:parseAbi(['function owner() view returns(address)']),functionName:'owner',result:owner});
 globalThis.testWrite=async()=>{const handle=await sdk.resolveContract('position',[1n]);const prepared=await sdk.simulateContract({contract:handle,abi:parseAbi(['function claim(uint256 amount)']),functionName:'claim',args:[1n]});return sdk.writeContract(prepared.request);};
@@ -401,6 +427,12 @@ export const getWalletClient=async()=>globalThis.env.walletClient;export const s
  await new Promise(r=>server.listen(0,'127.0.0.1',r));
  browser=await chromium.launch({headless:true});const page=await browser.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
  await page.goto(`http://127.0.0.1:${server.address().port}`);await page.waitForFunction(()=>globalThis.sdk);
+ const localActions=await page.evaluate(()=>globalThis.testLocalVaultActions());
+ assert.deepEqual(localActions,{
+  initial:{action:'undefined',proof:'undefined'},unapproved:{action:'undefined',proof:'undefined'},
+  approved:{kind:'exit',status:'success'},undeclared:{kind:'claim',status:'invalid'},
+  rawWithApproval:'undefined',mismatch:'undefined',stale:{kind:'exit',status:'stale'},
+ });
  const identity=await page.evaluate(async()=>{const first=sdk;sdk.notify.info('test');await new Promise(r=>setTimeout(r,30));return sdk===first;});assert(identity,'Provider notification must not rebuild SDK when default policies are absent');
  const receipts=await page.evaluate(async()=>{
   const hash='0x'+'ab'.repeat(32);

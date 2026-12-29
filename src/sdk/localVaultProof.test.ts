@@ -67,3 +67,18 @@ test("rejects malformed host results and keeps host errors out of component outp
   assert.ok(failingRequest);
   await assert.rejects(failingRequest("shield"), { message: "local-vault-proof/request-failed" });
 });
+
+test("rejects a captured preview requester after its host approval is revoked", async () => {
+  let active = true;
+  let requests = 0;
+  const request = createLocalVaultProofRequester(async (kind) => {
+    requests++;
+    active = false;
+    return makeProof(kind);
+  }, () => active);
+  assert.ok(request);
+
+  await assert.rejects(request("exit"), { message: "local-vault-proof/stale-preview" });
+  await assert.rejects(request("exit"), { message: "local-vault-proof/stale-preview" });
+  assert.equal(requests, 1);
+});

@@ -49,10 +49,14 @@ export function readLocalVaultProofResult(value: unknown, kind: LocalVaultProofK
   return { root, nullifier, proofBytes, publicSignals: [root, nullifier, messageHash, scopeHash, mode] };
 }
 
-export function createLocalVaultProofRequester(request: LocalVaultProofRequester | undefined): LocalVaultProofRequester | undefined {
+export function createLocalVaultProofRequester(
+  request: LocalVaultProofRequester | undefined,
+  isCurrent: () => boolean = () => true,
+): LocalVaultProofRequester | undefined {
   if (!request) return undefined;
   return async (kind) => {
     if (kind !== "shield" && kind !== "exit") throw new Error("local-vault-proof/invalid-kind");
+    if (!isCurrent()) throw new Error("local-vault-proof/stale-preview");
 
     let publicResult: LocalVaultProofResult | null;
     try {
@@ -60,6 +64,7 @@ export function createLocalVaultProofRequester(request: LocalVaultProofRequester
     } catch {
       throw new Error("local-vault-proof/request-failed");
     }
+    if (!isCurrent()) throw new Error("local-vault-proof/stale-preview");
     if (!publicResult) throw new Error("local-vault-proof/invalid-result");
     return publicResult;
   };

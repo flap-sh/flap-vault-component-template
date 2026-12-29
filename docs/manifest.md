@@ -200,6 +200,7 @@ Example:
 | `layout` | No | Optional internal-review layout request. Omit it for the standard 768px Vault business body. Use `"fullscreen"` only when Flap explicitly asks for a full-screen Vault body; `vault:check` emits `manual-review/fullscreen-layout`, and production host constraints remain owned by `flap.sh`. |
 | `endpoints` | No | Optional non-oracle external endpoint declarations. Use a single absolute HTTPS URL string without username/password credentials or an array of those strings. Avoid by default; declared endpoints enter Flap review and must be approved before publish. |
 | `externalFrames` | No | Optional reviewed display-only chart iframe declaration. At most one entry is allowed. Use only for `tradingview`, `dexscreener`, or `coingecko-terminal` provider embeds with a complete static HTTPS `src` URL and fixed query string. |
+| `localVaultActions` | No | Review request for ordinary Vault UI. Declare only the actions the component uses from `shield`, `exit`, `draw`, `settle`, and `claim`. `vault:check` reports `manual-review/local-vault-actions`. Flap enables `sdk.executeLocalVaultAction(kind)` per approved artifact and deployment. The component receives `{ kind, status }`. For `submitted`, `pending`, or `unknown`, use the status shown by Flap to determine whether the original transaction completed. |
 
 Mini App example:
 
