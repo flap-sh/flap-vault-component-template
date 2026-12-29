@@ -1,6 +1,6 @@
 # Vault 本地证明 Canary
 
-此功能供开发分支测试 BLS12-381 Groth16 的存入与退出证明。模板预览宿主提供隔离窗口，Vault 组件通过共有 SDK 请求公开证明。
+模板的本地开发页可在隔离窗口测试 BLS12-381 Groth16 的存入与退出证明。正式集成使用 Flap 宿主批准的 Vault 操作。
 
 ## 本地启动
 
@@ -13,25 +13,23 @@ unzip -j /path/to/prover-demo.zip '*/artifacts/memo-bls12381-16.wasm' '*/artifac
 FLAP_LOCAL_VAULT_PROVER_DIR="$assets_dir" yarn dev --hostname 127.0.0.1
 ```
 
-打开 `http://127.0.0.1:3000/example?localProver=1&lang=zh`，选择存入或退出，再从隔离窗口导入测试向量 JSON，点击生成。预览页显示公开证明。修改自己的 Vault UI 后，可以在已注册的 `/{folderName}?localProver=1` 预览里调用同一个 SDK。
+打开 `http://127.0.0.1:3000/example?localProver=1&lang=zh`，选择存入或退出，再从隔离窗口导入测试向量 JSON，点击生成。模板自己的预览页会显示公开证明。`requestLocalVaultProof` 仅供该本地开发预览使用。
 
 ## Vault UI 调用
 
-```tsx
-const sdk = useFlapSdk();
-const requestProof = sdk.requestLocalVaultProof;
+在 `manifest.localVaultActions` 声明组件用到的操作。Flap 宿主按操作、组件和链上部署逐项审批。复抽需单独声明 `redraw` 并获批。
 
-// 在用户触发的点击处理函数中调用。
-if (requestProof) {
-  const { root, nullifier, proofBytes } = await requestProof("shield");
-  // ABI 的 uint256 字段用 BigInt(root) 和 BigInt(nullifier)。
-  const proof = { root: BigInt(root), nullifier: BigInt(nullifier), proofBytes };
-  // 在测试 UI 中展示 proof，或用作后续测试交易的参数。
+```tsx
+const { executeLocalVaultAction } = useFlapSdk();
+
+async function handleDraw() {
+  const result = await executeLocalVaultAction?.("draw");
+  return result?.status;
 }
 ```
 
-`requestLocalVaultProof("exit")` 请求退出证明。返回值还包含五个十进制字符串形式的 `publicSignals`。用户取消、宿主未启用或请求失败时，UI 应展示相应状态。在支持该 API 的 SDK 中，宿主未启用时该方法为 `undefined`。
+从用户点击处理函数发起操作。SDK 返回 `{ kind, status }`。待确认或状态未知时，按 Flap 宿主显示的原交易进度处理。
 
-宿主在独立的浏览器沙箱内加载校验过哈希的证明资源，从本地文件读取测试向量并验证输出。SDK 调用只接受操作类型，票据私钥和 witness 由隔离窗口处理。模板示例只展示公开结果。部署、链上 Vault 状态联调和正式上线需要对应宿主另外提供支持。
+模板预览从本地测试向量读取输入，在独立的浏览器沙箱内加载经过哈希校验的证明资源并验证输出。票据私钥和 witness 由隔离窗口处理。实际交易由已接入对应部署的 Flap 宿主完成。
 
 Canary `.tgz` 用于安装到隔离的消费者环境联调。`yarn runtime:pack:canary` 从干净的功能分支提交生成该归档。正式 Vault 源码 ZIP 沿用官方 `main` 和 npm `latest` 的版本及来源校验。
