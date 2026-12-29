@@ -24,3 +24,4 @@ export { parseAppWalletContracts } from "./appWalletPolicy.mjs";
 
 export { readLocalVaultProofResult } from "./localVaultProof";
 export type { LocalVaultProofRequester } from "./localVaultProof";
+export type { LocalVaultActionExecutor } from "./localVaultAction";
