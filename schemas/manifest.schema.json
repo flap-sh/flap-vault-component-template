@@ -170,7 +170,7 @@
       "type": "array",
       "minItems": 1,
       "uniqueItems": true,
-      "items": { "type": "string", "enum": ["shield", "exit", "draw", "settle", "claim"] },
+      "items": { "type": "string", "enum": ["shield", "exit", "draw", "settle", "claim", "redraw"] },
       "description": "Review intent for host-mediated ordinary Vault UI actions. Authorization requires an independent Flap host approval for the exact deployment and artifact."
     },
     "surfaces": {

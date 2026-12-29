@@ -3,7 +3,7 @@ import test from "node:test";
 // @ts-expect-error Node's type-stripping runner requires the source extension.
 import { createLocalVaultActionExecutor, resolveLocalVaultActionKinds, type LocalVaultActionApproval, type LocalVaultActionKind, type LocalVaultActionResult } from "./localVaultAction.ts";
 
-const allKinds = ["shield", "exit", "draw", "settle", "claim"] as const;
+const allKinds = ["shield", "exit", "draw", "settle", "claim", "redraw"] as const;
 const context = {
   chainId: 56,
   factoryAddress: "0x1000000000000000000000000000000000000001",
@@ -34,6 +34,25 @@ test("requires matching host approval and an explicit artifact declaration", () 
   assert.deepEqual(resolveLocalVaultActionKinds(manifest, context, approval), ["exit"]);
 });
 
+test("requires a separate declaration and host approval for redraw", async () => {
+  const drawManifest = { artifactId: approval.artifactId, localVaultActions: ["draw"] as LocalVaultActionKind[] };
+  const redrawManifest = { ...drawManifest, localVaultActions: [...drawManifest.localVaultActions, "redraw"] as LocalVaultActionKind[] };
+  const redrawApproval = { ...approval, kinds: ["draw", "redraw"] as const };
+  assert.deepEqual(resolveLocalVaultActionKinds(drawManifest, context, redrawApproval), ["draw"]);
+  assert.deepEqual(resolveLocalVaultActionKinds(redrawManifest, context, approval), ["draw"]);
+  assert.deepEqual(resolveLocalVaultActionKinds(redrawManifest, context, redrawApproval), ["draw", "redraw"]);
+
+  const received: LocalVaultActionKind[] = [];
+  const run = createLocalVaultActionExecutor(async (kind) => {
+    received.push(kind);
+    return { kind, status: "success" };
+  }, resolveLocalVaultActionKinds(redrawManifest, context, approval));
+  assert.ok(run);
+  assert.deepEqual(await run("redraw"), { kind: "redraw", status: "invalid" });
+  assert.deepEqual(await run("draw"), { kind: "draw", status: "success" });
+  assert.deepEqual(received, ["draw"]);
+});
+
 test("only an injected host can run the action, and it receives only the kind", async () => {
   assert.equal(createLocalVaultActionExecutor(undefined, allKinds), undefined);
   assert.equal(createLocalVaultActionExecutor(async (kind) => ({ kind, status: "success" }), []), undefined);
@@ -55,6 +74,7 @@ test("only an injected host can run the action, and it receives only the kind", 
   for (const args of [
     [], ["refund"], [{ kind: "exit" }], ["exit", { recipient: "component input" }],
     ["settle", { extra: "component input" }], ["claim", { extra: "component input" }],
+    ["redraw", { amount: "component input" }],
   ]) {
     await assert.rejects(Reflect.apply(run, undefined, args), { message: "local-vault-action/invalid-kind" });
   }

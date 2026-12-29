@@ -156,6 +156,14 @@ Package version: \`${packageIdentity.version}\`. Source commit: \`${gitHead}\`.
 
 See \`runtime-contract.json\` for the machine-readable subpath contract.
 
+## Host-approved local Vault actions
+
+Ordinary Vault UI can call \`sdk.executeLocalVaultAction(kind)\` when the manifest
+and Flap host both approve the action for that artifact and deployment. Supported
+actions are \`shield\`, \`exit\`, \`draw\`, \`settle\`, \`claim\`, and \`redraw\`.
+Reinvesting a prize requires its own \`redraw\` approval. Components receive
+\`{ kind, status }\` and Flap displays the transaction details in the host.
+
 ## Controlled card images
 
 Use \`CardImage\` from \`./ui\` to render an approved artwork URL with an

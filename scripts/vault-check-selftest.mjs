@@ -285,6 +285,18 @@ try {
   writeVault(mismatchedActionSlug, { manifest: baseManifest({ localVaultActions: ["exit"] }), component: localActionComponent });
   assertRule("the declared list must contain the action used in the component", runVaultCheck(mismatchedActionSlug, { silent: true }), "security/undeclared-local-vault-action", "blocking");
 
+  const redrawActionComponent = localActionComponent.replace('executeLocalVaultAction?.("shield")', 'executeLocalVaultAction?.("redraw")');
+  const redrawActionSlug = `${FIXTURE_PREFIX}-redraw-action`;
+  writeVault(redrawActionSlug, { manifest: baseManifest({ localVaultActions: ["redraw"] }), component: redrawActionComponent });
+  const redrawActionCheck = runVaultCheck(redrawActionSlug, { silent: true });
+  assertNoRule("redraw is accepted as a separate Vault review request", redrawActionCheck, "manifest-schema/invalid-local-vault-actions", "blocking");
+  assertNoRule("a redraw declaration covers the redraw action", redrawActionCheck, "security/undeclared-local-vault-action", "blocking");
+  assert.deepEqual(redrawActionCheck.review.localVaultActions[0].kinds, ["redraw"]);
+
+  const undeclaredRedrawSlug = `${FIXTURE_PREFIX}-undeclared-redraw`;
+  writeVault(undeclaredRedrawSlug, { manifest: baseManifest({ localVaultActions: ["draw"] }), component: redrawActionComponent });
+  assertRule("a draw declaration does not cover redraw", runVaultCheck(undeclaredRedrawSlug, { silent: true }), "security/undeclared-local-vault-action", "blocking");
+
   const rawProofSlug = `${FIXTURE_PREFIX}-raw-proof`;
   writeVault(rawProofSlug, {
     manifest: baseManifest({ localVaultActions: ["shield"] }),

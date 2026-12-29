@@ -58,9 +58,9 @@ globalThis.renderProvider=(nextContext=context)=>{context=nextContext;globalThis
 globalThis.rerenderProvider=async(nextContext=context)=>{const before=globalThis.providerRenders;renderProvider(nextContext);while(globalThis.providerRenders===before)await new Promise(requestAnimationFrame);};
 globalThis.testLocalVaultActions=async()=>{
   const initial={action:typeof sdk.executeLocalVaultAction,proof:typeof sdk.requestLocalVaultProof};
-  const localManifest={...manifest,localVaultActions:['exit']};
+  const localManifest={...manifest,localVaultActions:['exit','draw','redraw']};
   const approval={artifactId:manifest.artifactId,chainId:context.chainId,factoryAddress:context.factoryAddress,
-    tokenAddress:context.tokenAddress,vaultAddress:context.vaultAddress,kinds:['exit']};
+    tokenAddress:context.tokenAddress,vaultAddress:context.vaultAddress,kinds:['exit','draw']};
   const executeLocalVaultAction=async(kind)=>({kind,status:'success',transactionHash:a(32),blockNumber:100n,amountWei:1n});
   const requestLocalVaultProof=async()=>{throw new Error('Unexpected raw proof request');};
   const render=async(nextContext,localVaultActionApproval)=>{
@@ -75,12 +75,17 @@ globalThis.testLocalVaultActions=async()=>{
   const execute=sdk.executeLocalVaultAction;
   const approved=await execute('exit');
   const undeclared=await execute('claim');
+  const redrawBeforeApproval=await execute('redraw');
   const rawWithApproval=typeof sdk.requestLocalVaultProof;
-  await render({...context,vaultAddress:a(37)},approval);
+  const redrawApproval={...approval,kinds:[...approval.kinds,'redraw']};
+  await render(context,redrawApproval);
+  const redraw=await sdk.executeLocalVaultAction('redraw');
+  const active=sdk.executeLocalVaultAction;
+  await render({...context,vaultAddress:a(37)},redrawApproval);
   const mismatch=typeof sdk.executeLocalVaultAction;
-  const stale=await execute('exit');
+  const stale=await active('redraw');
   await rerenderProvider();
-  return {initial,unapproved,approved,undeclared,rawWithApproval,mismatch,stale};
+  return {initial,unapproved,approved,undeclared,redrawBeforeApproval,redraw,rawWithApproval,mismatch,stale};
 };
 globalThis.readOwner=(read=sdk.readContract,address=context.host.taxInfo.quoteToken,extra={})=>read({address,abi:parseAbi(['function owner() view returns(address)']),functionName:'owner',...extra});
 globalThis.encodeOwner=(owner)=>encodeFunctionResult({abi:parseAbi(['function owner() view returns(address)']),functionName:'owner',result:owner});
@@ -431,7 +436,8 @@ export const getWalletClient=async()=>globalThis.env.walletClient;export const s
  assert.deepEqual(localActions,{
   initial:{action:'undefined',proof:'undefined'},unapproved:{action:'undefined',proof:'undefined'},
   approved:{kind:'exit',status:'success'},undeclared:{kind:'claim',status:'invalid'},
-  rawWithApproval:'undefined',mismatch:'undefined',stale:{kind:'exit',status:'stale'},
+  redrawBeforeApproval:{kind:'redraw',status:'invalid'},redraw:{kind:'redraw',status:'success'},
+  rawWithApproval:'undefined',mismatch:'undefined',stale:{kind:'redraw',status:'stale'},
  });
  const identity=await page.evaluate(async()=>{const first=sdk;sdk.notify.info('test');await new Promise(r=>setTimeout(r,30));return sdk===first;});assert(identity,'Provider notification must not rebuild SDK when default policies are absent');
  const receipts=await page.evaluate(async()=>{

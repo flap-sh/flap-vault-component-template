@@ -55,7 +55,7 @@ const OPTIONAL_SURFACE_FILES = ["LaunchConfig.tsx"];
 const ALLOWED_VAULT_FILES = new Set([...REQUIRED_FILES, ...OPTIONAL_SURFACE_FILES]);
 const ALLOWED_RELATIVE_IMPORTS = new Set(["./VaultABI", "./LaunchConfig"]);
 const ALLOWED_MANIFEST_KEYS = new Set(["artifactId", "name", "displayTitle", "match", "i18n", "mode", "layout", "endpoints", "externalFrames", "capabilities", "surfaces", "schemaVersion", "appModel", "slug", "walletChains", "walletContracts", "localVaultActions"]);
-const LOCAL_VAULT_ACTION_KINDS = new Set(["shield", "exit", "draw", "settle", "claim"]);
+const LOCAL_VAULT_ACTION_KINDS = new Set(["shield", "exit", "draw", "settle", "claim", "redraw"]);
 const ALLOWED_MATCH_KEYS = new Set(["bindings"]);
 const ALLOWED_BINDING_ENTRY_KEYS = new Set(["chainId", "factoryAddress", "vaultAddresses", "tokenAddresses", "externalContracts", "nftAccountWithdrawals", "resolvedContracts"]);
 const FULLSCREEN_LAYOUT = "fullscreen";
@@ -3566,7 +3566,7 @@ function checkManifest(manifest, folderName) {
   }
   if (manifest.localVaultActions !== undefined) {
     if (manifest.mode !== undefined || !localVaultActionDeclaration(manifest.localVaultActions)) {
-      issues.push(issue(BLOCKING, "manifest-schema/invalid-local-vault-actions", "Ordinary Vault UI may declare a non-empty unique list of shield, exit, draw, settle, and claim actions.", { field: "localVaultActions" }));
+      issues.push(issue(BLOCKING, "manifest-schema/invalid-local-vault-actions", "Ordinary Vault UI may declare a non-empty unique list of shield, exit, draw, settle, claim, and redraw actions.", { field: "localVaultActions" }));
     } else {
       issues.push(issue(WARNING, "manual-review/local-vault-actions", "Flap must review the artifact and exact deployment before enabling the requested host-mediated actions.", {
         field: "localVaultActions",

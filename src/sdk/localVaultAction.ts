@@ -1,6 +1,6 @@
 import type { Address, VaultManifest, VaultRuntimeContext } from "./types";
 
-const LOCAL_VAULT_ACTION_KINDS = ["shield", "exit", "draw", "settle", "claim"] as const;
+const LOCAL_VAULT_ACTION_KINDS = ["shield", "exit", "draw", "settle", "claim", "redraw"] as const;
 const LOCAL_VAULT_ACTION_STATUSES = [
   "success", "submitted", "pending", "unknown", "cancelled", "busy", "stale", "invalid", "reverted",
 ] as const;
