@@ -133,7 +133,7 @@ async function main() {
   const runtimeContract = {
     runtimeContractVersion: 1,
     uiFeatures: { copyButton: 1, cardImageMedia: 1 },
-    sdkFeatures: { miniAppSigning: 1, flapWallet: 1, nftAccountWithdrawal: 1, resolvedContracts: 1, strictContractTargets: 1, hostOnlyProvider: 1, ipfsContent: 1, miniAppRouting: 1, resolvedWriteConstraints: 1, presaleApproval: 1, vaultAssembly: 1, appErc20Approval: 1, appErc20Read: 1, binanceTokenDynamicInfo: 1, binanceTokenMarketData: 1, zamaUint64: 1 },
+    sdkFeatures: { miniAppSigning: 1, flapWallet: 1, nftAccountWithdrawal: 1, resolvedContracts: 1, strictContractTargets: 1, hostOnlyProvider: 1, ipfsContent: 1, miniAppRouting: 1, resolvedWriteConstraints: 1, presaleApproval: 1, vaultAssembly: 1, appErc20Approval: 1, appErc20Read: 1, binanceTokenDynamicInfo: 1, binanceTokenMarketData: 1, zamaUint64: 1, zamaPublicDecryption: 1 },
     packageName: PACKAGE_NAME,
     packageVersion: packageIdentity.version,
     stableAuthoringAliases: ["@/src/sdk", "@/src/ui"],
@@ -160,7 +160,7 @@ Package version: \`${packageIdentity.version}\`. Source commit: \`${gitHead}\`.
 - \`./sdk\`: component-facing SDK hooks, helpers, types, and local oracle reader helper
 - \`./ui\`: shared UI primitives
 - \`./host\`: host-only provider, runtime preflight helpers and the browser-safe same-origin presentation fetcher
-- \`./zama\`: opt-in browser adapter for BSC Testnet Vaults. Use Node 22+ with optional dependencies installed. Pass \`zamaEncryption={{ mode: "wallet", encrypt: encryptZamaUint64 }}\` to the host provider to enable \`sdk.encryptUint64(value)\`.
+- \`./zama\`: opt-in browser adapter for BSC Testnet Vaults. Use Node 22+ with optional dependencies installed. Pass \`zamaEncryption={{ mode: "wallet", encrypt: encryptZamaUint64, decryptPublicValues: decryptZamaPublicValues }}\` to the host provider to enable \`sdk.encryptUint64(value)\` and wallet-free \`sdk.decryptPublicValues(handles)\`. Supply computed public outputs in proof order.
 - \`./server\`: server-side presentation, runtime oracle-registry helpers, controlled image/text upload handler, and the Vault V2 NFT metadata/media resolver
 
 See \`runtime-contract.json\` for the machine-readable subpath contract.

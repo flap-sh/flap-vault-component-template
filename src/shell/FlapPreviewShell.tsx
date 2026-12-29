@@ -1,7 +1,7 @@
 "use client";
 
 import { VaultRuntimeProvider } from "@/src/sdk/host";
-import { encryptZamaUint64 } from "@/src/sdk/zama";
+import { decryptZamaPublicValues, encryptZamaUint64 } from "@/src/sdk/zama";
 
 import { ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
@@ -488,7 +488,7 @@ export function FlapPreviewShell({ folderName, manifest, i18n, children }: FlapP
       hostRuntimeResult={hostRuntime}
       locale={languageCode}
       oracleReader={createLocalOracleReader()}
-      zamaEncryption={localZama ? { mode: "wallet", encrypt: encryptZamaUint64 } : undefined}
+      zamaEncryption={localZama ? { mode: "wallet", encrypt: encryptZamaUint64, decryptPublicValues: decryptZamaPublicValues } : undefined}
     >
       <div className="min-h-screen bg-background">
         <FlapNavbar manifest={manifest} />

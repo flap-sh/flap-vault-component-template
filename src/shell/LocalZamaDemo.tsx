@@ -5,9 +5,10 @@ import { encodeFunctionData, parseAbi, size, toHex, type Hex } from "viem";
 import { useLang } from "@/src/i18n/useLang";
 import { useFlapSdk, type Address, type VaultManifest } from "@/src/sdk";
 import { VaultRuntimeProvider } from "@/src/sdk/host";
-import { encryptZamaUint64 } from "@/src/sdk/zama";
+import { decryptZamaPublicValues, encryptZamaUint64 } from "@/src/sdk/zama";
 import { Alert, Button, Card, CardContent, CardDescription, CardHeader, DetailTile, StatusBadge } from "@/src/ui";
 import copy from "./localZamaDemo.i18n.json";
+import { previewSettlement, settlementHandles } from "./localZamaSettlement";
 
 const chainId = 97;
 const vaultAddress = "0xD4f69Fa58b874450994f0D0123247CdaC21cEEd4";
@@ -35,7 +36,7 @@ export function LocalZamaDemo() {
       manifest={manifest}
       locale={languageCode}
       i18n={copy}
-      zamaEncryption={{ mode: "sample", encrypt: encryptZamaUint64 }}
+      zamaEncryption={{ mode: "sample", encrypt: encryptZamaUint64, decryptPublicValues: decryptZamaPublicValues }}
       runtimeContext={{
         chainId,
         vaultAddress,
@@ -43,7 +44,7 @@ export function LocalZamaDemo() {
         previewWallet: { address, chainId, isConnected: true },
       }}
     >
-      <SampleOffer />
+      <DemoCards />
     </VaultRuntimeProvider>
   );
 }
@@ -53,7 +54,24 @@ type DemoState =
   | { status: "failed"; code: string }
   | { status: "ready"; handle: Hex; inputProof: Hex; calldata: Hex };
 
-function SampleOffer() {
+function errorCode(error: unknown) {
+  return error instanceof Error && /^zama\/[a-z-]+$/.test(error.message) ? error.message : "";
+}
+
+function PayloadDetails({ label, value, method }: { label: string; value: Hex; method?: string }) {
+  const { t } = useFlapSdk().i18n;
+  return (
+    <details>
+      <summary className="cursor-pointer text-sm text-[#D0FF00]">
+        {label} · {t("bytes", undefined, { count: size(value) })}
+      </summary>
+      {method && <p className="mt-2 break-words text-sm">{method}</p>}
+      <code className="mt-2 block break-all text-xs leading-5 text-[#D4D4D4]">{value}</code>
+    </details>
+  );
+}
+
+function DemoCards() {
   const sdk = useFlapSdk();
   const { t } = sdk.i18n;
   const [state, setState] = useState<DemoState>({ status: "idle" });
@@ -70,13 +88,12 @@ function SampleOffer() {
       });
       setState({ status: "ready", handle, inputProof, calldata });
     } catch (error) {
-      const code = error instanceof Error && /^zama\/[a-z-]+$/.test(error.message) ? error.message : "";
-      setState({ status: "failed", code });
+      setState({ status: "failed", code: errorCode(error) });
     }
   }
 
   return (
-    <main className="mx-auto max-w-2xl px-4 py-8">
+    <main className="mx-auto max-w-2xl space-y-4 px-4 py-8">
       <Card>
         <CardHeader>
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -101,24 +118,65 @@ function SampleOffer() {
                   value={<code className="break-all text-sm">{state.handle}</code>}
                   detail={t("bytes", undefined, { count: size(state.handle) })}
                 />
-                <details>
-                  <summary className="cursor-pointer text-sm text-[#D0FF00]">
-                    {t("proof")} · {t("bytes", undefined, { count: size(state.inputProof) })}
-                  </summary>
-                  <code className="mt-2 block break-all text-xs leading-5 text-[#D4D4D4]">{state.inputProof}</code>
-                </details>
-                <details>
-                  <summary className="cursor-pointer text-sm text-[#D0FF00]">
-                    {t("calldata")} · {t("bytes", undefined, { count: size(state.calldata) })}
-                  </summary>
-                  <p className="my-2 break-words text-sm">{t("method")}</p>
-                  <code className="block break-all text-xs leading-5 text-[#D4D4D4]">{state.calldata}</code>
-                </details>
+                <PayloadDetails label={t("proof")} value={state.inputProof} />
+                <PayloadDetails label={t("calldata")} value={state.calldata} method={t("method")} />
               </>
             )}
           </div>
         </CardContent>
       </Card>
+      <PublicSettlement />
     </main>
+  );
+}
+
+type SettlementState =
+  | { status: "idle" | "pending" }
+  | { status: "failed"; code: string }
+  | { status: "ready"; result: ReturnType<typeof previewSettlement> };
+
+function PublicSettlement() {
+  const sdk = useFlapSdk();
+  const { t } = sdk.i18n;
+  const [state, setState] = useState<SettlementState>({ status: "idle" });
+
+  async function getProof() {
+    if (!sdk.decryptPublicValues || state.status === "pending") return;
+    setState({ status: "pending" });
+    try {
+      const result = await sdk.decryptPublicValues(settlementHandles);
+      setState({ status: "ready", result: previewSettlement(result) });
+    } catch (error) {
+      setState({ status: "failed", code: errorCode(error) });
+    }
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <h2 className="text-lg font-semibold">{t("settlementTitle")}</h2>
+        <CardDescription>{t("settlementDescription")}</CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <Button className="w-full" disabled={!sdk.decryptPublicValues} loading={state.status === "pending"} onClick={getProof}>
+          {t(state.status === "pending" ? "settlementPending" : "getProof")}
+        </Button>
+        <div aria-live="polite" className="space-y-3 empty:hidden">
+          {!sdk.decryptPublicValues && <Alert tone="warning">{t("settlementUnavailable")}</Alert>}
+          {state.status === "failed" && <Alert tone="danger">{t("settlementFailed")} {state.code}</Alert>}
+          {state.status === "ready" && (
+            <>
+              <div className="grid gap-3 sm:grid-cols-[1fr_2fr]">
+                <DetailTile label={t("mask")} value={state.result.mask.toString()} />
+                <DetailTile label={t("payouts")} value={`[${state.result.payouts.join(", ")}]`} />
+              </div>
+              <PayloadDetails label={t("decryptionProof")} value={state.result.decryptionProof} />
+              <PayloadDetails label={t("clearValues")} value={state.result.abiEncodedClearValues} />
+              <PayloadDetails label={t("settlementCalldata")} value={state.result.calldata} />
+            </>
+          )}
+        </div>
+      </CardContent>
+    </Card>
   );
 }

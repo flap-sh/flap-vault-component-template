@@ -46,7 +46,7 @@ const client={...receiptClient(56),getChainId:async()=>56,getBlockNumber:async()
  readContract:async({functionName})=>functionName==='poolOf'?state.target:state.user,
  simulateContract:async()=>{if(state.changeOnSimulation && ++state.simulations % 2 === 0)state.user=a(8);return{result:1n};}};
 const walletClient={getAddresses:async()=>[state.user],getChainId:async()=>state.chain,writeContract:async()=>{state.sends++;return a(20);}};
-globalThis.env={state,client,walletClient,clients:{56:client,97:receiptClient(97)}};
+globalThis.env={state,client,walletClient,connectCalls:0,clients:{56:client,97:receiptClient(97)}};
 const manifest={artifactId:'test',i18n:['en'],match:{bindings:[{chainId:56,factoryAddress:a(1),resolvedContracts:[{id:'position',label:'nft',resolver:'function poolOf(uint256 id) view returns(address)',allow:['function claim(uint256 amount)','function execute(address,uint256,bytes,uint8) payable returns(bytes)'],checks:[{kind:'owner',target:'resolved'}]}]}]}};
 globalThis.hostManifest=manifest;
 let context={chainId:56,factoryAddress:a(1),vaultAddress:a(2),tokenAddress:a(3),host:{taxInfo:{quoteToken:a(4)}}};
@@ -385,15 +385,15 @@ globalThis.renderMiniApp = async (endpoints) => {
   while ((globalThis.miniAppRenders || 0) === before) await new Promise(requestAnimationFrame);
 };
 globalThis.renderProvider();`;
- const wagmi=`export const useAccount=()=>({address:globalThis.env.state.user,isConnected:true});
+ const wagmi=`export const useAccount=()=>({address:globalThis.env.state.user,isConnected:Boolean(globalThis.env.state.user)});
 const config={chains:[{id:56,name:"BNB"}]}; export const useConfig=()=>config;
 export const useChainId=()=>globalThis.env.state.chain;
-const connect=()=>{};const connectors=[];const disconnect=()=>{};const switchChainAsync=async()=>{};
+const connect=()=>{globalThis.env.connectCalls++;};const connectors=[{}];const disconnect=()=>{};const switchChainAsync=async()=>{};
 export const useConnect=()=>({connect,connectors});export const useDisconnect=()=>({disconnect});
 export const useSwitchChain=()=>({switchChainAsync,isPending:false});
-export const usePublicClient=()=>globalThis.env.client;export const useWalletClient=()=>({data:globalThis.env.walletClient});
+export const usePublicClient=()=>globalThis.env.client;export const useWalletClient=()=>({data:globalThis.env.state.user ? globalThis.env.walletClient : undefined});
 export const useBalance=()=>({data:undefined});`;
- const wagmiActions=`export const getAccount=()=>({address:globalThis.env.state.user,chainId:globalThis.env.state.chain,isConnected:true});
+ const wagmiActions=`export const getAccount=()=>({address:globalThis.env.state.user,chainId:globalThis.env.state.chain,isConnected:Boolean(globalThis.env.state.user)});
 export const getPublicClient=(_config,{chainId})=>globalThis.env.clients[chainId];
 export const getWalletClient=async()=>globalThis.env.walletClient;export const switchChain=async()=>{};export const disconnect=()=>{};`;
  await build({absWorkingDir:ROOT,nodePaths:[path.join(ROOT,'node_modules')],stdin:{contents:entry,resolveDir:ROOT,sourcefile:'provider-harness.tsx',loader:'tsx'},outfile:path.join(tmp,'app.js'),bundle:true,format:'esm',platform:'browser',jsx:'automatic',plugins:[{name:'provider-fixtures',setup(b){b.onResolve({filter:/^wagmi(?:\/actions)?$/},({path})=>({path,namespace:'fixture'}));b.onResolve({filter:/^@\/src\/ui$/},()=>({path:'ui',namespace:'fixture'}));b.onLoad({filter:/.*/,namespace:'fixture'},({path})=>({contents:path==='wagmi'?wagmi:path==='wagmi/actions'?wagmiActions:'export const Alert=()=>null;',loader:'js'}));}}]});
@@ -440,6 +440,62 @@ export const getWalletClient=async()=>globalThis.env.walletClient;export const s
  assert.equal(zama.sends, 0);
  assert.deepEqual(zama.inputs, [{ sender: zama.sender, vaultAddress: zama.vaultAddress, value: 12345n }]);
  assert.deepEqual(zama.result, { handle: "0x" + "ab".repeat(32), inputProof: "0x0102" });
+ // Public AuctionSelectionComputed outputs for round 2, in mask and payout slot order.
+ const handles = [
+   "0x8adfa45f915637c5366b987bdf548eca46b0151ec7ff00000000000000610200",
+   "0xbbded469e0c8b0eeb79aee431f9107d802e2abdf31ff00000000000000610500",
+   "0x37ea65bad25f2ca4b6d44ce1718bbb4cf0a776d121ff00000000000000610500",
+   "0xa8426d8d9607be8475153fb6d84f19b04668f17816ff00000000000000610500",
+ ];
+ const values = [6n, 0n, 20337n, 19294n];
+ const publicResult = {
+   clearValues: Object.fromEntries(handles.map((handle, i) => [handle, values[i]]).reverse()),
+   abiEncodedClearValues: "0x" + values.map(value => value.toString(16).padStart(64, "0")).join(""),
+   decryptionProof: "0x1234",
+ };
+ const settlement = await page.evaluate(async ({ handles, publicResult }) => {
+   const original = hostContext;
+   const user = env.state.user;
+   env.state.user = undefined;
+   const vaultAddress = "0xD4f69Fa58b874450994f0D0123247CdaC21cEEd4";
+   const context = { chainId: 97, vaultAddress };
+   const bindings = [97, 56].map(chainId => ({ chainId, vaultAddresses: [vaultAddress] }));
+   const manifest = { ...hostManifest, match: { bindings } };
+   const requests = [];
+   const adapter = {
+     mode: "wallet",
+     encrypt: async () => { throw new Error("Public reads must not encrypt"); },
+     decryptPublicValues: async orderedHandles => {
+       requests.push([...orderedHandles]);
+       return publicResult;
+     },
+   };
+   async function render(runtimeContext, zamaEncryption) {
+     await rerenderProvider(runtimeContext, { manifest, zamaEncryption });
+     return sdk.decryptPublicValues;
+   }
+   const disabled = await render(context);
+   const wrongChain = await render({ ...context, chainId: 56 }, adapter);
+   const spoof = await render({ ...context, previewWallet: { address: user, chainId: 97, isConnected: true } }, adapter);
+   const decrypt = await render(context, adapter);
+   const guest = !sdk.wallet.isConnected && !sdk.wallet.address && !sdk.encryptUint64;
+   const result = await decrypt(handles);
+   const wrongVault = await render({ ...context, vaultAddress: original.vaultAddress }, adapter);
+   const staleRejected = await decrypt(handles).then(() => false, () => true);
+   env.state.user = user;
+   await rerenderProvider(original);
+   return {
+     unavailable: [disabled, wrongChain, wrongVault, spoof].every(method => method === undefined),
+     guest, result, requests, staleRejected, sends: env.state.sends, connects: env.connectCalls,
+   };
+ }, { handles, publicResult });
+ assert.equal(settlement.unavailable, true);
+ assert.equal(settlement.guest, true);
+ assert.equal(settlement.staleRejected, true);
+ assert.equal(settlement.sends, 0);
+ assert.equal(settlement.connects, 0);
+ assert.deepEqual(settlement.requests, [handles]);
+ assert.deepEqual(settlement.result, publicResult);
  const identity=await page.evaluate(async()=>{const first=sdk;sdk.notify.info('test');await new Promise(r=>setTimeout(r,30));return sdk===first;});assert(identity,'Provider notification must not rebuild SDK when default policies are absent');
  const receipts=await page.evaluate(async()=>{
   const hash='0x'+'ab'.repeat(32);

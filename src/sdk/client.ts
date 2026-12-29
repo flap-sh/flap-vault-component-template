@@ -1,6 +1,7 @@
 "use client";
 
 export * from "./contract";
+export type { ZamaPublicValues } from "./zamaPublic";
 export { BINANCE_TOKEN_DYNAMIC_INFO_VERSION, BINANCE_TOKEN_MARKET_DATA_VERSION } from "./binanceTokenMarketData";
 export type {
   BinanceTokenChainId,

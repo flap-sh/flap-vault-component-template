@@ -14,7 +14,18 @@
     "proof": "Input proof",
     "bytes": "{count} bytes",
     "calldata": "Unsigned example calldata",
-    "method": "registerEncryptedOffer(2, 165, encryptedAsk, inputProof)"
+    "method": "registerEncryptedOffer(2, 165, encryptedAsk, inputProof)",
+    "settlementTitle": "Public settlement · Round 2",
+    "settlementDescription": "Request a fresh proof for the public results of this closed round. The original offers stay encrypted. This preview does not submit the proof.",
+    "getProof": "Get settlement proof",
+    "settlementPending": "Requesting proof…",
+    "settlementUnavailable": "Public decryption is unavailable in this runtime.",
+    "settlementFailed": "Could not load a valid settlement proof. Check the testnet and relayer connection and try again.",
+    "mask": "Winning mask",
+    "payouts": "Payouts in ticks · Slots 0, 1, 2",
+    "decryptionProof": "Decryption proof",
+    "clearValues": "ABI-encoded public values",
+    "settlementCalldata": "Unsigned verifySelection calldata"
   },
   "zh": {
     "title": "Zama 报价加密",
@@ -31,6 +42,17 @@
     "proof": "输入证明",
     "bytes": "{count} 字节",
     "calldata": "未签名的示例调用数据",
-    "method": "registerEncryptedOffer(2, 165, encryptedAsk, inputProof)"
+    "method": "registerEncryptedOffer(2, 165, encryptedAsk, inputProof)",
+    "settlementTitle": "公开结算 · 第 2 轮",
+    "settlementDescription": "为已结束的第 2 轮请求新的公开结果证明。原始报价保持加密，演示不会提交证明。",
+    "getProof": "获取结算证明",
+    "settlementPending": "正在请求证明…",
+    "settlementUnavailable": "当前运行环境不支持公开解密。",
+    "settlementFailed": "无法获取有效的结算证明，请检查测试网和中继服务连接后重试。",
+    "mask": "中标掩码",
+    "payouts": "各位置的支付额（ticks）· 0、1、2",
+    "decryptionProof": "解密证明",
+    "clearValues": "公开结果的 ABI 编码",
+    "settlementCalldata": "未签名的 verifySelection 调用数据"
   }
 }

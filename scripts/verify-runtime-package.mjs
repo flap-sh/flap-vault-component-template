@@ -145,11 +145,13 @@ async function main() {
   }).trim();
   assertRuntimePackageIdentity({ manifest, runtimeContract, rootVersion: rootPackage.version, gitHead, mode });
   if (runtimeContract.sdkFeatures?.zamaUint64 !== 1) throw new Error("Missing Vault Zama encryption capability.");
+  if (runtimeContract.sdkFeatures?.zamaPublicDecryption !== 1) throw new Error("Missing Vault public decryption capability.");
   if (manifest.optionalDependencies?.["@zama-fhe/sdk"] !== rootPackage.dependencies["@zama-fhe/sdk"]) {
     throw new Error("Missing or mismatched Zama runtime dependency.");
   }
   const zama = await import(pathToFileURL(path.join(packageDir, "zama.js")).href);
   if (typeof zama.encryptZamaUint64 !== "function") throw new Error("Missing Zama host adapter.");
+  if (typeof zama.decryptZamaPublicValues !== "function") throw new Error("Missing Zama public decryption adapter.");
   await ensureFile(path.join(packageDir, "zama.d.mts"));
 
   for (const key of EXPECTED_EXPORTS) {
@@ -367,6 +369,9 @@ async function main() {
   }
   const sdkTypes = await readDeclarationGraph(path.join(packageDir, "sdk.d.mts"));
   if (!sdkTypes.includes("encryptUint64?(")) throw new Error("Missing Vault encryption method in the shared SDK types.");
+  if (!sdkTypes.includes("decryptPublicValues?(") || !sdkTypes.includes("ZamaPublicValues")) {
+    throw new Error("Missing public decryption method or result in the shared SDK types.");
+  }
   if (!sdkTypes.includes("encodeVaultAssemblyFarmCode")) {
     throw new Error("Vault assembly farm code encoding is missing from the public SDK types.");
   }

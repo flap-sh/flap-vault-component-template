@@ -1,7 +1,8 @@
 import type { BinanceTokenMarketSdk } from "./binanceTokenMarketData";
 import type { ManifestResolvedContract, ResolvedContractHandle } from "./resolvedContractTypes";
 import type { ManifestNftAccountWithdrawal, NftAccountWithdrawalRequest, NftAccountWithdrawalReceipt } from "./nftAccountTypes";
-import type { Abi, PublicClient } from "viem";
+import type { Abi, Hex, PublicClient } from "viem";
+import type { ZamaPublicValues } from "./zamaPublic";
 
 export type Address = `0x${string}`;
 
@@ -469,6 +470,8 @@ export interface FlapVaultSdk extends BinanceTokenMarketSdk {
   wallet: FlapWallet;
   /** Opt-in BSC testnet Vault encryption. Submit the pair together from the same wallet. */
   encryptUint64?(value: bigint): Promise<{ handle: `0x${string}`; inputProof: `0x${string}` }>;
+  /** Read public computed outputs with one proof for the exact handle order. No wallet required. */
+  decryptPublicValues?(handles: readonly Hex[]): Promise<ZamaPublicValues>;
   /** Returns the current legacy gas-price suggestion for the runtime chain. */
   getGasPrice(): Promise<bigint>;
   /** Returns the latest block number visible to the runtime chain client. */
