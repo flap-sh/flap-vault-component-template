@@ -3,7 +3,9 @@ import { deepStrictEqual } from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { access, mkdtemp, readFile, rm } from "node:fs/promises";
+import { access, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { isBuiltin } from "node:module";
+import ts from "typescript";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
@@ -27,6 +29,21 @@ async function readJson(filePath) {
 
 async function readText(filePath) {
   return readFile(filePath, "utf8");
+}
+
+// Imports can resolve against the template's node_modules even when the tarball
+// forgets to declare them. Check the emitted ESM chunks as an isolated consumer.
+async function checkRuntimeImports(packageDir, manifest) {
+  const declared = { ...manifest.dependencies, ...manifest.peerDependencies, ...manifest.optionalDependencies };
+  for (const file of await readdir(packageDir)) {
+    if (!file.endsWith(".js")) continue;
+    const source = await readText(path.join(packageDir, file));
+    for (const { fileName } of ts.preProcessFile(source).importedFiles) {
+      if (fileName.startsWith(".") || isBuiltin(fileName)) continue;
+      const name = fileName.split("/").slice(0, fileName.startsWith("@") ? 2 : 1).join("/");
+      if (!Object.hasOwn(declared, name)) throw new Error(`Undeclared runtime dependency ${name} in ${file}.`);
+    }
+  }
 }
 
 async function readDeclarationGraph(filePath, seen = new Set()) {
@@ -144,6 +161,7 @@ async function main() {
     encoding: "utf8",
   }).trim();
   assertRuntimePackageIdentity({ manifest, runtimeContract, rootVersion: rootPackage.version, gitHead, mode });
+  await checkRuntimeImports(packageDir, manifest);
   if (runtimeContract.sdkFeatures?.zamaUint64 !== 1) throw new Error("Missing Vault Zama encryption capability.");
   if (runtimeContract.sdkFeatures?.zamaPublicDecryption !== 1) throw new Error("Missing Vault public decryption capability.");
   if (manifest.optionalDependencies?.["@zama-fhe/sdk"] !== rootPackage.dependencies["@zama-fhe/sdk"]) {

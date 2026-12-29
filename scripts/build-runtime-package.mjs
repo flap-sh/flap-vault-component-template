@@ -113,6 +113,10 @@ async function main() {
       "./runtime-contract": "./runtime-contract.json",
       "./package.json": "./package.json",
     },
+    // These imports remain external in the generated host, SDK and UI chunks.
+    dependencies: Object.fromEntries([
+      "@radix-ui/react-slot", "class-variance-authority", "clsx", "decimal.js", "lucide-react", "tailwind-merge",
+    ].map(name => [name, rootPackage.dependencies[name]])),
     // Keep the worker with the SDK. Hosts without Node 22 can omit this adapter.
     optionalDependencies: {
       "@zama-fhe/sdk": rootPackage.dependencies["@zama-fhe/sdk"],
