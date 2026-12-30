@@ -200,6 +200,7 @@ Example:
 | `layout` | No | Optional internal-review layout request. Omit it for the standard 768px Vault business body. Use `"fullscreen"` only when Flap explicitly asks for a full-screen Vault body; `vault:check` emits `manual-review/fullscreen-layout`, and production host constraints remain owned by `flap.sh`. |
 | `endpoints` | No | Optional non-oracle external endpoint declarations. Use a single absolute HTTPS URL string without username/password credentials or an array of those strings. Avoid by default; declared endpoints enter Flap review and must be approved before publish. |
 | `externalFrames` | No | Optional reviewed display-only chart iframe declaration. At most one entry is allowed. Use only for `tradingview`, `dexscreener`, or `coingecko-terminal` provider embeds with a complete static HTTPS `src` URL and fixed query string. |
+| `hostActions` | No | Review request for ordinary Vault UI. List 1–32 unique action IDs such as `rewards.claim`. Flap separately approves the IDs for an exact artifact and deployment before enabling `sdk.executeHostAction(id)`. See [host-approved actions](host-actions.md). |
 
 Mini App example:
 

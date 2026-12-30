@@ -21,3 +21,5 @@ export * from "./miniAppRoutingTypes";
 export * from "./flapChainRuntime";
 
 export { parseAppWalletContracts } from "./appWalletPolicy.mjs";
+
+export type { HostActionApproval, HostActionExecutor } from "./hostAction";

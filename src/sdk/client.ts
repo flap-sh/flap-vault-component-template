@@ -25,6 +25,7 @@ export * from "./erc20";
 export * from "./format";
 export * from "./ipfsImage";
 export * from "./launchConfig";
+export type { HostActionId, HostActionResult, HostActionStatus } from "./hostAction";
 export * from "./mediaUpload";
 export * from "./nftMetadata";
 export * from "./oracle";

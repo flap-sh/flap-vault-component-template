@@ -12,6 +12,10 @@
   "additionalProperties": false,
   "allOf": [
     {
+      "if": { "required": ["hostActions"] },
+      "then": { "not": { "required": ["mode"] } }
+    },
+    {
       "if": {
         "required": [
           "mode"
@@ -161,6 +165,14 @@
         ]
       },
       "description": "Optional versioned capability profiles. three-r3f-v1 enables the same controlled Three.js/R3F multi-file and local-asset boundary for mode-less 7777 Vault UI and token-scoped 7777 or 8888 Mini App artifacts."
+    },
+    "hostActions": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}\\.[a-z][a-z0-9-]{0,31}$" },
+      "description": "Review intent for host-mediated ordinary Vault UI actions. Authorization requires an independent Flap host approval for the exact deployment and artifact."
     },
     "surfaces": {
       "type": "array",

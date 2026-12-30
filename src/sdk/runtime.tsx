@@ -1,6 +1,6 @@
 "use client";
 
-import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useAccount, useBalance, useChainId, useConnect, useDisconnect, usePublicClient, useSwitchChain, useWalletClient } from "wagmi";
 import { decodeFunctionResult, encodeFunctionData, formatUnits } from "viem";
 import { Alert } from "@/src/ui";
@@ -44,6 +44,7 @@ import { snapshotGenericContractWrite, withdrawNftAccount as runNftAccountWithdr
 import type { NftAccountWithdrawalPolicy, NftAccountWithdrawalRequest } from "./nftAccountTypes";
 import { createLocalMediaUploader } from "./mediaUpload";
 import { pollTransactionReceipt } from "./transactionReceipt";
+import { createHostActionExecutor, resolveHostActionIds, type HostActionApproval, type HostActionExecutor } from "./hostAction";
 
 export { useFlapI18n, useFlapNotify, useFlapSdk, useVaultContext } from "./runtimeStore";
 
@@ -65,6 +66,10 @@ export interface RuntimeProviderProps {
   oracleReader?: OracleReader;
   nftMetadataReader?: NftMetadataReader;
   mediaUploader?: MediaUploader;
+  /** Runs an approved action with the host's trusted binding and confirmation. */
+  executeHostAction?: HostActionExecutor;
+  /** Flap-reviewed artifact and deployment binding. The manifest only declares intent. */
+  hostActionApproval?: HostActionApproval;
   /** Host-reviewed deployment pins. Artifact declarations never grant approval. */
   nftAccountWithdrawalPolicies?: readonly NftAccountWithdrawalPolicy[];
   /** Chain-specific permission selected by the host for verified artifact bytes. */
@@ -106,7 +111,7 @@ function getPreviewOracleEndpoint(extraConfig: Record<string, unknown> | undefin
   return typeof endpoint === "string" ? endpoint : undefined;
 }
 
-export function VaultRuntimeProvider({ children, manifest, i18n, runtimeContext: runtimeOverrides, hostRuntimeResult, locale = "en", oracleReader, nftMetadataReader, mediaUploader, nftAccountWithdrawalPolicies = EMPTY_NFT_ACCOUNT_POLICIES, contractTargetPolicy = "strict", vaultAssembly }: RuntimeProviderProps) {
+export function VaultRuntimeProvider({ children, manifest, i18n, runtimeContext: runtimeOverrides, hostRuntimeResult, locale = "en", oracleReader, nftMetadataReader, mediaUploader, executeHostAction: hostActionExecutor, hostActionApproval, nftAccountWithdrawalPolicies = EMPTY_NFT_ACCOUNT_POLICIES, contractTargetPolicy = "strict", vaultAssembly }: RuntimeProviderProps) {
   const [version, setVersion] = useState(0);
   const [messages, setMessages] = useState<ToastItem[]>([]);
   const toastTimersRef = useRef<Map<number, number>>(new Map());
@@ -565,6 +570,30 @@ export function VaultRuntimeProvider({ children, manifest, i18n, runtimeContext:
     sendTransaction: async () => { throw new Error("Raw transactions require a reviewed standalone App."); },
   }, { chainId, manifest, writableChains: [runtimeContext.chainId], i18n: i18nApi, notify, readIpfsText, binanceTokenMarket }), [chainRuntime, manifest, runtimeContext.chainId, i18nApi, notify, readIpfsText, binanceTokenMarket, simulateContract, writeContract]);
 
+  const activeHostAction = useRef<HostActionExecutor | undefined>(undefined);
+  const pendingHostAction = useRef(false);
+  const hostAddresses = hostRuntimeResult?.addresses;
+  const executeHostAction = useMemo(() => {
+    const { chainId, factoryAddress, tokenAddress, vaultAddress } = runtimeContext;
+    const suppliedFactory = runtimeOverrides?.factoryAddress ?? hostAddresses?.factoryAddress;
+    // Wallet and manifest fallbacks are useful for display. Approval needs an explicit host binding.
+    if (chainId !== (runtimeOverrides?.chainId ?? hostAddresses?.chainId)
+      || tokenAddress !== (runtimeOverrides?.tokenAddress ?? hostAddresses?.tokenAddress)
+      || vaultAddress !== (runtimeOverrides?.vaultAddress ?? hostAddresses?.vaultAddress)
+      || factoryAddress !== (suppliedFactory ?? ZERO_ADDRESS)) return undefined;
+    const actionIds = resolveHostActionIds(manifest, {
+      chainId, tokenAddress, vaultAddress, factoryAddress: suppliedFactory,
+    }, hostActionApproval);
+    const executor: HostActionExecutor | undefined = createHostActionExecutor(
+      hostActionExecutor, actionIds, () => activeHostAction.current === executor, pendingHostAction,
+    );
+    return executor;
+  }, [hostActionExecutor, hostActionApproval, hostAddresses, manifest, runtimeContext, runtimeOverrides]);
+  useLayoutEffect(() => {
+    activeHostAction.current = executeHostAction;
+    return () => { activeHostAction.current = undefined; };
+  }, [executeHostAction]);
+
   const sdk = useMemo<FlapVaultSdk>(
     () => ({
       forChain,
@@ -586,13 +615,14 @@ export function VaultRuntimeProvider({ children, manifest, i18n, runtimeContext:
       ...binanceTokenMarket,
       readIpfsText,
       readNftMetadata,
+      ...(executeHostAction ? { executeHostAction } : {}),
       uploadImage,
       uploadText,
       refetch,
       refetchNonce: version,
       openExplorerTx,
     }),
-    [forChain, getBlockNumber, getContractEvents, getGasPrice, i18nApi, notify, openExplorerTx, resolveContract, readContract, readNftMetadata, readOracle, readFsi, binanceTokenMarket, readIpfsText, refetch, componentContext, simulateContract, uploadImage, uploadText, version, waitForTx, wallet, withdrawNftAccount, writeContract],
+    [forChain, getBlockNumber, getContractEvents, getGasPrice, i18nApi, notify, openExplorerTx, resolveContract, readContract, readNftMetadata, readOracle, readFsi, binanceTokenMarket, readIpfsText, refetch, executeHostAction, componentContext, simulateContract, uploadImage, uploadText, version, waitForTx, wallet, withdrawNftAccount, writeContract],
   );
 
   return (

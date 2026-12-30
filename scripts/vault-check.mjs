@@ -8,6 +8,7 @@ import { collectIpfsContentIssues } from "./ipfs-content-policy.mjs";
 import { collectMiniAppRoutingIssues } from "./mini-app-routing-policy.mjs";
 import { collectCardImageMediaUsage } from "./card-image-media-policy.mjs";
 import { collectCopyTextSourceRanges, collectDataPropertySchemeOffsets, collectReviewedAgentInstructionRanges, isCopyTextDataProperty, isReviewedAgentRpcUrl } from "./copy-text-source-policy.mjs";
+import { isHostActionList } from "../src/sdk/hostActionPolicy.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
@@ -54,7 +55,7 @@ const REQUIRED_FILES = ["Component.tsx", "manifest.json", "VaultABI.ts", "i18n.j
 const OPTIONAL_SURFACE_FILES = ["LaunchConfig.tsx"];
 const ALLOWED_VAULT_FILES = new Set([...REQUIRED_FILES, ...OPTIONAL_SURFACE_FILES]);
 const ALLOWED_RELATIVE_IMPORTS = new Set(["./VaultABI", "./LaunchConfig"]);
-const ALLOWED_MANIFEST_KEYS = new Set(["artifactId", "name", "displayTitle", "match", "i18n", "mode", "layout", "endpoints", "externalFrames", "capabilities", "surfaces", "schemaVersion", "appModel", "slug", "walletChains", "walletContracts"]);
+const ALLOWED_MANIFEST_KEYS = new Set(["artifactId", "name", "displayTitle", "match", "i18n", "mode", "layout", "endpoints", "externalFrames", "capabilities", "surfaces", "schemaVersion", "appModel", "slug", "walletChains", "walletContracts", "hostActions"]);
 const ALLOWED_MATCH_KEYS = new Set(["bindings"]);
 const ALLOWED_BINDING_ENTRY_KEYS = new Set(["chainId", "factoryAddress", "vaultAddresses", "tokenAddresses", "externalContracts", "nftAccountWithdrawals", "resolvedContracts"]);
 const FULLSCREEN_LAYOUT = "fullscreen";
@@ -216,6 +217,10 @@ const ALLOWED_INLINE_SVG_TAGS = new Set([
 const INLINE_SVG_LOCAL_REF_RE = /^#[A-Za-z0-9_.:-]+$/;
 
 const FIX_HINTS = {
+  "manifest-schema/invalid-host-actions": "List up to 32 unique namespaced action IDs in hostActions. Use this declaration only in ordinary Vault UI manifests.",
+  "security/undeclared-host-action": "Declare the action IDs in manifest.hostActions and obtain Flap host approval for the deployment. Pass only the action ID to executeHostAction.",
+  "security/raw-vault-proof-unavailable": "Request an approved executeHostAction when the flow needs trusted host operations.",
+  "manual-review/local-vault-actions": "Review the requested action kinds, artifact, and precise deployment before granting the Flap host capability.",
   "nft-account/invalid-declaration": "Declare only policyId and the supported profile on a factory binding.",
   "nft-account/host-only-provider": "Use named component-facing SDK APIs; never construct a runtime provider inside an artifact.",
   "nft-account/use-restricted-entry": "Use a genuine resolved handle with an explicitly declared, human-reviewed execute signature, or sdk.withdrawNftAccount for restricted NULL withdrawal.",
@@ -3553,6 +3558,16 @@ function checkManifest(manifest, folderName) {
       ),
     );
   }
+  if (manifest.hostActions !== undefined) {
+    if (manifest.mode !== undefined || !isHostActionList(manifest.hostActions)) {
+      issues.push(issue(BLOCKING, "manifest-schema/invalid-host-actions", "Ordinary Vault UI may declare a non-empty list of up to 32 unique namespaced host action IDs.", { field: "hostActions" }));
+    } else {
+      issues.push(issue(WARNING, "manual-review/host-actions", "Flap must review the artifact and exact deployment before enabling the requested host actions.", {
+        field: "hostActions",
+        actionIds: manifest.hostActions,
+      }));
+    }
+  }
   if (manifest.capabilities !== undefined) {
     const knownProfiles = loadMiniAppCapabilityConfig(ROOT).profiles || {};
     if (!Array.isArray(manifest.capabilities) || manifest.capabilities.length === 0 || manifest.capabilities.some((value) => typeof value !== "string" || !value.trim())) {
@@ -4100,6 +4115,41 @@ function collectCapabilityImportGraphIssues(vaultDir, manifest) {
   return issues;
 }
 
+function collectHostActionUsage(source, file, manifest, issues) {
+  const declared = manifest?.mode === undefined && isHostActionList(manifest?.hostActions)
+    ? new Set(manifest.hostActions)
+    : new Set();
+  let usesAction = false;
+  function memberName(node) {
+    if (ts.isPropertyAccessExpression(node)) return node.name.text;
+    if (ts.isElementAccessExpression(node)) return tsStaticStringValue(node.argumentExpression);
+    if (ts.isBindingElement(node)) return tsPropertyNameText(node.propertyName ?? node.name);
+    return null;
+  }
+  function visit(node) {
+    const member = memberName(node);
+    if (member === "requestLocalVaultProof") {
+      issues.push(issue(BLOCKING, "security/raw-vault-proof-unavailable", "Project components may request approved actions from the host.", {
+        file, line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1,
+      }));
+    }
+    if (member === "executeHostAction") {
+      usesAction = true;
+      const call = ts.isCallExpression(node.parent) && node.parent.expression === node ? node.parent : undefined;
+      const actionId = call?.arguments[0] ? tsStaticStringValue(call.arguments[0]) : null;
+      const unexpectedArguments = call && (call.arguments.length !== 1 || ts.isSpreadElement(call.arguments[0]));
+      if (!declared.size || unexpectedArguments || (typeof actionId === "string" && !declared.has(actionId))) {
+        issues.push(issue(BLOCKING, "security/undeclared-host-action", "Pass only an action ID declared in manifest.hostActions to executeHostAction.", {
+          file, line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1,
+        }));
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+  return usesAction;
+}
+
 function checkCode(vaultDir, manifest, i18n, manifestLocales) {
   const issues = [];
   const requiresRiskStatus = manifest?.mode !== MINI_APP_MODE;
@@ -4125,6 +4175,7 @@ function checkCode(vaultDir, manifest, i18n, manifestLocales) {
     issues.push(...collectSourceSyntaxIssues(rel, content));
     const scanContent = stripCommentsForScanning(content);
     const querySourceFile = createTsSourceFile(rel, content);
+    const usesHostAction = collectHostActionUsage(querySourceFile, rel, manifest, issues);
     const supportsCopyText = item.name === "Component.tsx" && isStandaloneApp(manifest) && !manifestCapabilityIds(manifest).length;
     const { ranges: copyTextRanges, templateStarts: copyTextTemplateStarts } = supportsCopyText
       ? collectCopyTextSourceRanges(querySourceFile, ts)
@@ -4524,7 +4575,7 @@ function checkCode(vaultDir, manifest, i18n, manifestLocales) {
         ),
       );
     }
-    const hasUserWritePath = /\b(?:writeContract|simulateContract|withdrawNftAccount)\s*\(|<TxButton\b/.test(scanContent);
+    const hasUserWritePath = usesHostAction || /\b(?:writeContract|simulateContract|withdrawNftAccount)\s*\(|<TxButton\b/.test(scanContent);
     if (item.name === "LaunchConfig.tsx" && hasUserWritePath) {
       issues.push(
         issue(
@@ -4737,7 +4788,8 @@ function collectManualReview(issues) {
       ruleId: item.ruleId,
     }));
 
-  return { standaloneWallet: issues.filter((x) => x.ruleId === "manual-review/standalone-wallet"), anyErc20Approvals: issues.filter((x) => x.ruleId === "manual-review/any-erc20-approval"), resolvedContracts: collectResolvedContractReview(issues), legacyDerivedWrites: issues.filter((x) => x.ruleId === "manual-review/legacy-derived-write-target"), nftAccountWithdrawals: collectNftAccountReview(issues), externalEndpoints, oracles, externalFrames, externalLinks, externalContracts, fullscreenLayouts, audioAssets: miniAppAudioAssets, miniAppAudioAssets, miniApp3D, vaultUI3D, miniApp3DFonts };
+  const hostActions = issues.filter((x) => x.ruleId === "manual-review/host-actions");
+  return { standaloneWallet: issues.filter((x) => x.ruleId === "manual-review/standalone-wallet"), anyErc20Approvals: issues.filter((x) => x.ruleId === "manual-review/any-erc20-approval"), resolvedContracts: collectResolvedContractReview(issues), legacyDerivedWrites: issues.filter((x) => x.ruleId === "manual-review/legacy-derived-write-target"), nftAccountWithdrawals: collectNftAccountReview(issues), hostActions, externalEndpoints, oracles, externalFrames, externalLinks, externalContracts, fullscreenLayouts, audioAssets: miniAppAudioAssets, miniAppAudioAssets, miniApp3D, vaultUI3D, miniApp3DFonts };
 }
 
 function buildCheckReport(folderName, issues) {
