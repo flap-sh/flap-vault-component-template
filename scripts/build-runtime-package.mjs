@@ -102,12 +102,24 @@ async function main() {
         types: "./host.d.mts",
         import: "./host.js",
       },
+      "./zama": {
+        types: "./zama.d.mts",
+        import: "./zama.js",
+      },
       "./server": {
         types: "./server.d.mts",
         import: "./server.js",
       },
       "./runtime-contract": "./runtime-contract.json",
       "./package.json": "./package.json",
+    },
+    // These imports remain external in the generated host, SDK and UI chunks.
+    dependencies: Object.fromEntries([
+      "@radix-ui/react-slot", "class-variance-authority", "clsx", "decimal.js", "lucide-react", "tailwind-merge",
+    ].map(name => [name, rootPackage.dependencies[name]])),
+    // Keep the worker with the SDK. Hosts without Node 22 can omit this adapter.
+    optionalDependencies: {
+      "@zama-fhe/sdk": rootPackage.dependencies["@zama-fhe/sdk"],
     },
     peerDependencies: {
       react: peerVersion("react"),
@@ -125,12 +137,12 @@ async function main() {
   const runtimeContract = {
     runtimeContractVersion: 1,
     uiFeatures: { copyButton: 1, cardImageMedia: 1 },
-    sdkFeatures: { miniAppSigning: 1, flapWallet: 1, nftAccountWithdrawal: 1, resolvedContracts: 1, strictContractTargets: 1, hostOnlyProvider: 1, ipfsContent: 1, miniAppRouting: 1, resolvedWriteConstraints: 1, presaleApproval: 1, vaultAssembly: 1, appErc20Approval: 1, appErc20Read: 1, binanceTokenDynamicInfo: 1, binanceTokenMarketData: 1 },
+    sdkFeatures: { miniAppSigning: 1, flapWallet: 1, nftAccountWithdrawal: 1, resolvedContracts: 1, strictContractTargets: 1, hostOnlyProvider: 1, ipfsContent: 1, miniAppRouting: 1, resolvedWriteConstraints: 1, presaleApproval: 1, vaultAssembly: 1, appErc20Approval: 1, appErc20Read: 1, binanceTokenDynamicInfo: 1, binanceTokenMarketData: 1, zamaUint64: 1, zamaPublicDecryption: 1 },
     packageName: PACKAGE_NAME,
     packageVersion: packageIdentity.version,
     stableAuthoringAliases: ["@/src/sdk", "@/src/ui"],
     componentFacingEntrypoints: ["./sdk", "./ui"],
-    hostFacingEntrypoints: ["./host", "./server"],
+    hostFacingEntrypoints: ["./host", "./server", "./zama"],
     runtimeExternals: RUNTIME_EXTERNALS,
     notes: "Vault source keeps authoring aliases. Workbench/flap.sh should rewrite or externalize those aliases to these package subpaths.",
   };
@@ -152,6 +164,7 @@ Package version: \`${packageIdentity.version}\`. Source commit: \`${gitHead}\`.
 - \`./sdk\`: component-facing SDK hooks, helpers, types, and local oracle reader helper
 - \`./ui\`: shared UI primitives
 - \`./host\`: host-only provider, runtime preflight helpers and the browser-safe same-origin presentation fetcher
+- \`./zama\`: opt-in browser adapter for BSC Testnet Vaults. Use Node 22+ with optional dependencies installed. Pass \`zamaEncryption={{ encrypt: encryptZamaUint64, decryptPublicValues: decryptZamaPublicValues }}\` to the host provider to enable \`sdk.encryptUint64(value)\` and wallet-free \`sdk.decryptPublicValues(handles)\`. Supply computed public outputs in proof order.
 - \`./server\`: server-side presentation, runtime oracle-registry helpers, controlled image/text upload handler, and the Vault V2 NFT metadata/media resolver
 
 See \`runtime-contract.json\` for the machine-readable subpath contract.

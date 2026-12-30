@@ -3,7 +3,9 @@ import { deepStrictEqual } from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { access, mkdtemp, readFile, rm } from "node:fs/promises";
+import { access, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { isBuiltin } from "node:module";
+import ts from "typescript";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
@@ -14,7 +16,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 const DEFAULT_PACKAGE_DIR = path.join(ROOT, "dist", "vault-runtime");
 const EXPECTED_PACKAGE_NAME = "@flapsdk/vault-runtime";
-const EXPECTED_EXPORTS = ["./sdk", "./ui", "./host", "./server", "./runtime-contract", "./package.json"];
+const EXPECTED_EXPORTS = ["./sdk", "./ui", "./host", "./server", "./zama", "./runtime-contract", "./package.json"];
 const EXPECTED_FILES = ["sdk.js", "sdk.d.mts", "host.js", "host.d.mts", "server.js", "server.d.mts", "ui.js", "ui.d.mts", "package.json", "runtime-contract.json", "README.md"];
 
 async function ensureFile(filePath) {
@@ -27,6 +29,21 @@ async function readJson(filePath) {
 
 async function readText(filePath) {
   return readFile(filePath, "utf8");
+}
+
+// Imports can resolve against the template's node_modules even when the tarball
+// forgets to declare them. Check the emitted ESM chunks as an isolated consumer.
+async function checkRuntimeImports(packageDir, manifest) {
+  const declared = { ...manifest.dependencies, ...manifest.peerDependencies, ...manifest.optionalDependencies };
+  for (const file of await readdir(packageDir)) {
+    if (!file.endsWith(".js")) continue;
+    const source = await readText(path.join(packageDir, file));
+    for (const { fileName } of ts.preProcessFile(source).importedFiles) {
+      if (fileName.startsWith(".") || isBuiltin(fileName)) continue;
+      const name = fileName.split("/").slice(0, fileName.startsWith("@") ? 2 : 1).join("/");
+      if (!Object.hasOwn(declared, name)) throw new Error(`Undeclared runtime dependency ${name} in ${file}.`);
+    }
+  }
 }
 
 async function readDeclarationGraph(filePath, seen = new Set()) {
@@ -144,6 +161,16 @@ async function main() {
     encoding: "utf8",
   }).trim();
   assertRuntimePackageIdentity({ manifest, runtimeContract, rootVersion: rootPackage.version, gitHead, mode });
+  await checkRuntimeImports(packageDir, manifest);
+  if (runtimeContract.sdkFeatures?.zamaUint64 !== 1) throw new Error("Missing Vault Zama encryption capability.");
+  if (runtimeContract.sdkFeatures?.zamaPublicDecryption !== 1) throw new Error("Missing Vault public decryption capability.");
+  if (manifest.optionalDependencies?.["@zama-fhe/sdk"] !== rootPackage.dependencies["@zama-fhe/sdk"]) {
+    throw new Error("Missing or mismatched Zama runtime dependency.");
+  }
+  const zama = await import(pathToFileURL(path.join(packageDir, "zama.js")).href);
+  if (typeof zama.encryptZamaUint64 !== "function") throw new Error("Missing Zama host adapter.");
+  if (typeof zama.decryptZamaPublicValues !== "function") throw new Error("Missing Zama public decryption adapter.");
+  await ensureFile(path.join(packageDir, "zama.d.mts"));
 
   for (const key of EXPECTED_EXPORTS) {
     if (!(key in manifest.exports)) {
@@ -359,6 +386,10 @@ async function main() {
     throw new Error("Controlled image/text upload handler is missing from the runtime server export.");
   }
   const sdkTypes = await readDeclarationGraph(path.join(packageDir, "sdk.d.mts"));
+  if (!sdkTypes.includes("encryptUint64?(")) throw new Error("Missing Vault encryption method in the shared SDK types.");
+  if (!sdkTypes.includes("decryptPublicValues?(") || !sdkTypes.includes("ZamaPublicValues")) {
+    throw new Error("Missing public decryption method or result in the shared SDK types.");
+  }
   if (!sdkTypes.includes("encodeVaultAssemblyFarmCode")) {
     throw new Error("Vault assembly farm code encoding is missing from the public SDK types.");
   }

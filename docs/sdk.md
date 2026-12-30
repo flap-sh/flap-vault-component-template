@@ -8,6 +8,8 @@ The component should depend on the SDK contract, not on private `flap.sh` intern
 
 The template supports Vault V2-standard NFT image display.
 
+The BSC Testnet Canary supports optional [encryption and public decryption](local-vault-zama-canary.md) for bound Vaults.
+
 ## Hooks
 
 ```ts
