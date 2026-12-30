@@ -22,6 +22,4 @@ export * from "./flapChainRuntime";
 
 export { parseAppWalletContracts } from "./appWalletPolicy.mjs";
 
-export { readLocalVaultProofResult } from "./localVaultProof";
-export type { LocalVaultProofRequester } from "./localVaultProof";
-export type { LocalVaultActionApproval, LocalVaultActionExecutor } from "./localVaultAction";
+export type { HostActionApproval, HostActionExecutor } from "./hostAction";

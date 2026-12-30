@@ -14,6 +14,10 @@ The template supports Vault V2-standard NFT image display.
 import { useFlapSdk, useVaultContext, useFlapI18n, useFlapNotify, useFlapWallet } from "@/src/sdk";
 ```
 
+## Host-approved actions
+
+For ordinary Vault UI, `sdk.executeHostAction?.(id)` requests an action declared in the manifest and separately approved by the Flap host for the current artifact and deployment. The SDK accepts one action ID and returns `{ id, status }`. See [host-approved actions](host-actions.md) for declaration and host integration.
+
 ## Consumer video sessions
 
 Prefer `<VideoSessionPlayer consumer={consumer} label={i18n.t("video.label")} />` from `@/src/ui` for playback. It resolves the current chain's FlapAIProvider through the shared runtime and handles bounded loading/seeking internally. No provider ABI, RPC, gateway, or whole-session read is needed in Vault source. See [video-session-player.md](video-session-player.md).

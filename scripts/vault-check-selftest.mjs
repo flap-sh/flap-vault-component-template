@@ -18,6 +18,7 @@ import {
 } from "./e2e-report-utils.mjs";
 import { runVaultCheck, runVaultCheckWithTokenContracts } from "./vault-check.mjs";
 import { supportedThreeR3FProfiles } from "./mini-app-capabilities.mjs";
+import { HOST_ACTION_ID_PATTERN, MAX_HOST_ACTIONS } from "../src/sdk/hostActionPolicy.mjs";
 
 const ROOT = process.cwd();
 const FIXTURE_PREFIX = `check-selftest-${process.pid}-${Date.now()}`;
@@ -264,49 +265,69 @@ try {
   assert.equal(tokenPolicyCheck.issues.some((item) => item.ruleId === "manifest-binding/missing-test-token"), false);
   passed.push("binding-level tokenAddresses reference lists are allowed");
 
-  const localActionComponent = componentWithRiskBody(`  const sdk = useFlapSdk();
+  const hostActionSchema = JSON.parse(fs.readFileSync(path.join(ROOT, MANIFEST_SCHEMA_PATH), "utf8")).properties.hostActions;
+  assert.equal(hostActionSchema.items.pattern, HOST_ACTION_ID_PATTERN);
+  assert.equal(hostActionSchema.maxItems, MAX_HOST_ACTIONS);
+  assert.equal(hostActionSchema.uniqueItems, true);
+
+  const hostActionComponent = componentWithRiskBody(`  const sdk = useFlapSdk();
   const phase = context.host?.marketPhase;
-  return <><StatusBadge>{riskLabel}</StatusBadge><button type="button" disabled={!phase} onClick={() => void sdk.executeLocalVaultAction?.("shield")}>{i18n.t("title")}</button></>;`);
-  const localActionSlug = `${FIXTURE_PREFIX}-local-action`;
-  writeVault(localActionSlug, {
-    manifest: baseManifest({ localVaultActions: ["shield"] }),
-    component: localActionComponent,
+  return <><StatusBadge>{riskLabel}</StatusBadge><button type="button" disabled={!phase} onClick={() => void sdk.executeHostAction?.("rewards.claim")}>{i18n.t("title")}</button></>;`);
+  const hostActionSlug = `${FIXTURE_PREFIX}-host-action`;
+  writeVault(hostActionSlug, {
+    manifest: baseManifest({ hostActions: ["rewards.claim"] }),
+    component: hostActionComponent,
   });
-  const localActionCheck = runVaultCheck(localActionSlug, { silent: true });
-  assertRule("host-mediated action declaration carries a review requirement", localActionCheck, "manual-review/local-vault-actions", "warning");
-  assertNoRule("declared Vault action satisfies source check", localActionCheck, "security/undeclared-local-vault-action", "blocking");
-  assert.deepEqual(localActionCheck.review.localVaultActions[0].kinds, ["shield"]);
+  const hostActionCheck = runVaultCheck(hostActionSlug, { silent: true });
+  assertRule("host action declaration carries a review requirement", hostActionCheck, "manual-review/host-actions", "warning");
+  assertNoRule("declared host action satisfies source check", hostActionCheck, "security/undeclared-host-action", "blocking");
+  assert.deepEqual(hostActionCheck.review.hostActions[0].actionIds, ["rewards.claim"]);
 
   const undeclaredActionSlug = `${FIXTURE_PREFIX}-undeclared-action`;
-  writeVault(undeclaredActionSlug, { component: localActionComponent });
-  assertRule("using a host-mediated action requires a declaration", runVaultCheck(undeclaredActionSlug, { silent: true }), "security/undeclared-local-vault-action", "blocking");
+  writeVault(undeclaredActionSlug, { component: hostActionComponent });
+  assertRule("using a host action requires a declaration", runVaultCheck(undeclaredActionSlug, { silent: true }), "security/undeclared-host-action", "blocking");
 
   const mismatchedActionSlug = `${FIXTURE_PREFIX}-mismatched-action`;
-  writeVault(mismatchedActionSlug, { manifest: baseManifest({ localVaultActions: ["exit"] }), component: localActionComponent });
-  assertRule("the declared list must contain the action used in the component", runVaultCheck(mismatchedActionSlug, { silent: true }), "security/undeclared-local-vault-action", "blocking");
+  writeVault(mismatchedActionSlug, { manifest: baseManifest({ hostActions: ["membership.claim"] }), component: hostActionComponent });
+  assertRule("the same action name in a different namespace does not authorize a call", runVaultCheck(mismatchedActionSlug, { silent: true }), "security/undeclared-host-action", "blocking");
 
-  const redrawActionComponent = localActionComponent.replace('executeLocalVaultAction?.("shield")', 'executeLocalVaultAction?.("redraw")');
-  const redrawActionSlug = `${FIXTURE_PREFIX}-redraw-action`;
-  writeVault(redrawActionSlug, { manifest: baseManifest({ localVaultActions: ["redraw"] }), component: redrawActionComponent });
-  const redrawActionCheck = runVaultCheck(redrawActionSlug, { silent: true });
-  assertNoRule("redraw is accepted as a separate Vault review request", redrawActionCheck, "manifest-schema/invalid-local-vault-actions", "blocking");
-  assertNoRule("a redraw declaration covers the redraw action", redrawActionCheck, "security/undeclared-local-vault-action", "blocking");
-  assert.deepEqual(redrawActionCheck.review.localVaultActions[0].kinds, ["redraw"]);
+  const membershipSlug = `${FIXTURE_PREFIX}-membership-action`;
+  writeVault(membershipSlug, {
+    manifest: baseManifest({ hostActions: ["membership.renew"] }),
+    component: hostActionComponent.replace('executeHostAction?.("rewards.claim")', 'executeHostAction?.("membership.renew")'),
+  });
+  const membershipCheck = runVaultCheck(membershipSlug, { silent: true });
+  assertNoRule("a second namespace can declare an unrelated host action", membershipCheck, "manifest-schema/invalid-host-actions", "blocking");
+  assertNoRule("a declared action in a second namespace satisfies source check", membershipCheck, "security/undeclared-host-action", "blocking");
+  assert.deepEqual(membershipCheck.review.hostActions[0].actionIds, ["membership.renew"]);
 
-  const undeclaredRedrawSlug = `${FIXTURE_PREFIX}-undeclared-redraw`;
-  writeVault(undeclaredRedrawSlug, { manifest: baseManifest({ localVaultActions: ["draw"] }), component: redrawActionComponent });
-  assertRule("a draw declaration does not cover redraw", runVaultCheck(undeclaredRedrawSlug, { silent: true }), "security/undeclared-local-vault-action", "blocking");
+  const actionPayloadSlug = `${FIXTURE_PREFIX}-host-action-payload`;
+  writeVault(actionPayloadSlug, {
+    manifest: baseManifest({ hostActions: ["rewards.claim"] }),
+    component: hostActionComponent.replace('executeHostAction?.("rewards.claim")', 'executeHostAction?.("rewards.claim", { amount: 1 })'),
+  });
+  assertRule("host actions accept an ID only", runVaultCheck(actionPayloadSlug, { silent: true }), "security/undeclared-host-action", "blocking");
 
   const rawProofSlug = `${FIXTURE_PREFIX}-raw-proof`;
   writeVault(rawProofSlug, {
-    manifest: baseManifest({ localVaultActions: ["shield"] }),
-    component: localActionComponent.replace("sdk.executeLocalVaultAction", 'sdk["requestLocalVaultProof"]'),
+    manifest: baseManifest({ hostActions: ["rewards.claim"] }),
+    component: hostActionComponent.replace("sdk.executeHostAction", 'sdk["requestLocalVaultProof"]'),
   });
-  assertRule("the raw proof preview remains host-only development tooling", runVaultCheck(rawProofSlug, { silent: true }), "security/local-vault-proof-preview-only", "blocking");
+  assertRule("project components cannot call the retired raw proof interface", runVaultCheck(rawProofSlug, { silent: true }), "security/raw-vault-proof-unavailable", "blocking");
 
   const invalidActionSlug = `${FIXTURE_PREFIX}-invalid-action`;
-  writeVault(invalidActionSlug, { manifest: baseManifest({ localVaultActions: ["shield", "shield"] }) });
-  assertRule("duplicate local Vault action kinds are blocked", runVaultCheck(invalidActionSlug, { silent: true }), "manifest-schema/invalid-local-vault-actions", "blocking");
+  writeVault(invalidActionSlug, { manifest: baseManifest({ hostActions: ["rewards.claim", "rewards.claim"] }) });
+  assertRule("duplicate host action IDs are blocked", runVaultCheck(invalidActionSlug, { silent: true }), "manifest-schema/invalid-host-actions", "blocking");
+
+  const wildcardActionSlug = `${FIXTURE_PREFIX}-wildcard-action`;
+  writeVault(wildcardActionSlug, { manifest: baseManifest({ hostActions: ["rewards.*"] }) });
+  assertRule("host action wildcards are blocked", runVaultCheck(wildcardActionSlug, { silent: true }), "manifest-schema/invalid-host-actions", "blocking");
+
+  const miniAppHostActionSlug = `${FIXTURE_PREFIX}-mini-app-host-action`;
+  writeVault(miniAppHostActionSlug, {
+    manifest: baseManifest({ mode: "mini-app", hostActions: ["rewards.claim"], match: { bindings: [{ chainId: 56, tokenAddresses: [TOKEN] }] } }),
+  });
+  assertRule("ordinary Vault host actions are unavailable to Mini Apps", runVaultCheck(miniAppHostActionSlug, { silent: true }), "manifest-schema/invalid-host-actions", "blocking");
 
   const invalidSyntaxSlug = `${FIXTURE_PREFIX}-invalid-syntax`;
   writeVault(invalidSyntaxSlug, {

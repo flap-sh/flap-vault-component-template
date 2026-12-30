@@ -125,7 +125,7 @@ async function main() {
   const runtimeContract = {
     runtimeContractVersion: 1,
     uiFeatures: { copyButton: 1, cardImageMedia: 1 },
-    sdkFeatures: { miniAppSigning: 1, flapWallet: 1, nftAccountWithdrawal: 1, resolvedContracts: 1, strictContractTargets: 1, hostOnlyProvider: 1, ipfsContent: 1, miniAppRouting: 1, resolvedWriteConstraints: 1, presaleApproval: 1, vaultAssembly: 1, appErc20Approval: 1, appErc20Read: 1, binanceTokenDynamicInfo: 1, binanceTokenMarketData: 1, localVaultActions: 1 },
+    sdkFeatures: { miniAppSigning: 1, flapWallet: 1, nftAccountWithdrawal: 1, resolvedContracts: 1, strictContractTargets: 1, hostOnlyProvider: 1, ipfsContent: 1, miniAppRouting: 1, resolvedWriteConstraints: 1, presaleApproval: 1, vaultAssembly: 1, appErc20Approval: 1, appErc20Read: 1, binanceTokenDynamicInfo: 1, binanceTokenMarketData: 1, hostActions: 1 },
     packageName: PACKAGE_NAME,
     packageVersion: packageIdentity.version,
     stableAuthoringAliases: ["@/src/sdk", "@/src/ui"],
@@ -156,13 +156,12 @@ Package version: \`${packageIdentity.version}\`. Source commit: \`${gitHead}\`.
 
 See \`runtime-contract.json\` for the machine-readable subpath contract.
 
-## Host-approved local Vault actions
+## Host-approved Vault actions
 
-Ordinary Vault UI can call \`sdk.executeLocalVaultAction(kind)\` when the manifest
-and Flap host both approve the action for that artifact and deployment. Supported
-actions are \`shield\`, \`exit\`, \`draw\`, \`settle\`, \`claim\`, and \`redraw\`.
-Reinvesting a prize requires its own \`redraw\` approval. Components receive
-\`{ kind, status }\` and Flap displays the transaction details in the host.
+Ordinary Vault UI can call \`sdk.executeHostAction(id)\` when the action ID is
+declared in its manifest and approved independently by the host for the exact
+artifact and deployment. The host owns action implementations and transaction
+details. Components pass only the action ID and receive \`{ id, status }\`.
 
 ## Controlled card images
 

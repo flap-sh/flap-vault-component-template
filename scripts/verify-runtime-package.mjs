@@ -187,7 +187,7 @@ async function main() {
   const hostModule = await import(`${pathToFileURL(path.join(packageDir, "host.js")).href}?verify=${Date.now()}`);
   if ("VaultRuntimeProvider" in sdkModule || typeof hostModule.VaultRuntimeProvider !== "function") throw new Error("Provider must be host-only.");
   if (runtimeContract.sdkFeatures?.resolvedWriteConstraints !== 1) throw new Error("The shared runtime must declare resolved write constraints v1.");
-  if (runtimeContract.sdkFeatures?.localVaultActions !== 1) throw new Error("The shared runtime must declare host-approved local Vault actions v1.");
+  if (runtimeContract.sdkFeatures?.hostActions !== 1) throw new Error("The shared runtime must declare host-approved Vault actions v1.");
   if (runtimeContract.sdkFeatures?.presaleApproval !== 1 || sdkModule.PRESALE_APPROVAL_VERSION !== 1) throw new Error("The shared runtime must expose presale approval v1.");
 
   if (

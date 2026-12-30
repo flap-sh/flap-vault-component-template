@@ -56,36 +56,66 @@ function Probe(){globalThis.sdk=useFlapSdk();globalThis.walletRuntime=useFlapWal
 const root=createRoot(document.getElementById('root'));
 globalThis.renderProvider=(nextContext=context)=>{context=nextContext;globalThis.hostContext=context;root.render(React.createElement(VaultRuntimeProvider,{manifest,i18n,runtimeContext:context},React.createElement(Probe)));};
 globalThis.rerenderProvider=async(nextContext=context)=>{const before=globalThis.providerRenders;renderProvider(nextContext);while(globalThis.providerRenders===before)await new Promise(requestAnimationFrame);};
-globalThis.testLocalVaultActions=async()=>{
-  const initial={action:typeof sdk.executeLocalVaultAction,proof:typeof sdk.requestLocalVaultProof};
-  const localManifest={...manifest,localVaultActions:['exit','draw','redraw']};
+globalThis.testHostActions=async()=>{
+  const initial={action:typeof sdk.executeHostAction,proof:typeof sdk.requestLocalVaultProof};
+  const actionManifest={...manifest,hostActions:['vault.deposit','membership.renew']};
   const approval={artifactId:manifest.artifactId,chainId:context.chainId,factoryAddress:context.factoryAddress,
-    tokenAddress:context.tokenAddress,vaultAddress:context.vaultAddress,kinds:['exit','draw']};
-  const executeLocalVaultAction=async(kind)=>({kind,status:'success',transactionHash:a(32),blockNumber:100n,amountWei:1n});
-  const requestLocalVaultProof=async()=>{throw new Error('Unexpected raw proof request');};
-  const render=async(nextContext,localVaultActionApproval)=>{
+    tokenAddress:context.tokenAddress,vaultAddress:context.vaultAddress,actionIds:['vault.deposit','vault.recover']};
+  let holdNext=false,finish;
+  const executeHostAction=async(id)=>{
+    if(holdNext){
+      holdNext=false;
+      return new Promise(resolve=>{finish=()=>resolve({id,status:'success'});});
+    }
+    return {id,status:'success',transactionHash:a(32),blockNumber:100n,amountWei:1n};
+  };
+  const render=async(nextContext,hostActionApproval,nextManifest=actionManifest,hostRuntimeResult)=>{
     const before=globalThis.providerRenders;
-    root.render(React.createElement(VaultRuntimeProvider,{manifest:localManifest,i18n,runtimeContext:nextContext,
-      executeLocalVaultAction,requestLocalVaultProof,localVaultActionApproval},React.createElement(Probe)));
+    root.render(React.createElement(VaultRuntimeProvider,{manifest:nextManifest,i18n,runtimeContext:nextContext,
+      executeHostAction,hostActionApproval,hostRuntimeResult},React.createElement(Probe)));
     while(globalThis.providerRenders===before)await new Promise(requestAnimationFrame);
   };
   await render(context);
-  const unapproved={action:typeof sdk.executeLocalVaultAction,proof:typeof sdk.requestLocalVaultProof};
+  const unapproved=typeof sdk.executeHostAction;
+  await render(undefined,approval);
+  const unbound=typeof sdk.executeHostAction;
+  await render({...context,chainId:undefined},approval);
+  const inferredChain=typeof sdk.executeHostAction;
+  await render(undefined,approval,actionManifest,{addresses:context});
+  const hostBound=await sdk.executeHostAction('vault.deposit');
   await render(context,approval);
-  const execute=sdk.executeLocalVaultAction;
-  const approved=await execute('exit');
-  const undeclared=await execute('claim');
-  const redrawBeforeApproval=await execute('redraw');
-  const rawWithApproval=typeof sdk.requestLocalVaultProof;
-  const redrawApproval={...approval,kinds:[...approval.kinds,'redraw']};
-  await render(context,redrawApproval);
-  const redraw=await sdk.executeLocalVaultAction('redraw');
-  const active=sdk.executeLocalVaultAction;
-  await render({...context,vaultAddress:a(37)},redrawApproval);
-  const mismatch=typeof sdk.executeLocalVaultAction;
-  const stale=await active('redraw');
+  const previous=sdk.executeHostAction;
+  const approved=await previous('vault.deposit');
+  const undeclared=await previous('vault.recover');
+  const separateApproval=await previous('membership.renew');
+
+  holdNext=true;
+  const pending=previous('vault.deposit');
+  const expandedApproval={...approval,actionIds:[...approval.actionIds,'membership.renew']};
+  await render(context,expandedApproval);
+  const busy=await sdk.executeHostAction('membership.renew');
+  const stale=await previous('vault.deposit');
+  finish();
+  const retired=await pending;
+  const independentAction=await sdk.executeHostAction('membership.renew');
+  const actionWithApproval={action:typeof sdk.executeHostAction,proof:typeof sdk.requestLocalVaultProof};
+
+  await render({...context,vaultAddress:a(37)},expandedApproval);
+  const mismatch=typeof sdk.executeHostAction;
+  await render(context,expandedApproval,{...actionManifest,mode:'mini-app'});
+  const miniApp=typeof sdk.executeHostAction;
+
+  const factorylessContext={...context,factoryAddress:undefined};
+  const factorylessApproval={...approval,factoryAddress:undefined};
+  const factorylessManifest={...actionManifest,match:{bindings:[{chainId:context.chainId,
+    tokenAddresses:[context.tokenAddress],vaultAddresses:[context.vaultAddress]}]}};
+  await render(factorylessContext,factorylessApproval,factorylessManifest);
+  const factoryless=await sdk.executeHostAction('vault.deposit');
+  await render({...factorylessContext,factoryAddress:a(0)},factorylessApproval,factorylessManifest);
+  const explicitZero=typeof sdk.executeHostAction;
   await rerenderProvider();
-  return {initial,unapproved,approved,undeclared,redrawBeforeApproval,redraw,rawWithApproval,mismatch,stale};
+  return {initial,unapproved,unbound,inferredChain,hostBound,approved,undeclared,separateApproval,busy,stale,retired,
+    independentAction,actionWithApproval,mismatch,miniApp,factoryless,explicitZero};
 };
 globalThis.readOwner=(read=sdk.readContract,address=context.host.taxInfo.quoteToken,extra={})=>read({address,abi:parseAbi(['function owner() view returns(address)']),functionName:'owner',...extra});
 globalThis.encodeOwner=(owner)=>encodeFunctionResult({abi:parseAbi(['function owner() view returns(address)']),functionName:'owner',result:owner});
@@ -432,12 +462,16 @@ export const getWalletClient=async()=>globalThis.env.walletClient;export const s
  await new Promise(r=>server.listen(0,'127.0.0.1',r));
  browser=await chromium.launch({headless:true});const page=await browser.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
  await page.goto(`http://127.0.0.1:${server.address().port}`);await page.waitForFunction(()=>globalThis.sdk);
- const localActions=await page.evaluate(()=>globalThis.testLocalVaultActions());
- assert.deepEqual(localActions,{
-  initial:{action:'undefined',proof:'undefined'},unapproved:{action:'undefined',proof:'undefined'},
-  approved:{kind:'exit',status:'success'},undeclared:{kind:'claim',status:'invalid'},
-  redrawBeforeApproval:{kind:'redraw',status:'invalid'},redraw:{kind:'redraw',status:'success'},
-  rawWithApproval:'undefined',mismatch:'undefined',stale:{kind:'redraw',status:'stale'},
+ const hostActions=await page.evaluate(()=>globalThis.testHostActions());
+ assert.deepEqual(hostActions,{
+  initial:{action:'undefined',proof:'undefined'},unapproved:'undefined',unbound:'undefined',inferredChain:'undefined',
+  hostBound:{id:'vault.deposit',status:'success'},
+  approved:{id:'vault.deposit',status:'success'},undeclared:{id:'vault.recover',status:'invalid'},
+  separateApproval:{id:'membership.renew',status:'invalid'},busy:{id:'membership.renew',status:'busy'},
+  stale:{id:'vault.deposit',status:'stale'},retired:{id:'vault.deposit',status:'unknown'},
+  independentAction:{id:'membership.renew',status:'success'},
+  actionWithApproval:{action:'function',proof:'undefined'},mismatch:'undefined',miniApp:'undefined',
+  factoryless:{id:'vault.deposit',status:'success'},explicitZero:'undefined',
  });
  const identity=await page.evaluate(async()=>{const first=sdk;sdk.notify.info('test');await new Promise(r=>setTimeout(r,30));return sdk===first;});assert(identity,'Provider notification must not rebuild SDK when default policies are absent');
  const receipts=await page.evaluate(async()=>{
