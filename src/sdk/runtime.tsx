@@ -35,9 +35,8 @@ import { createBinanceTokenMarketSdk } from "./binanceTokenMarketData";
 import { createIpfsTextReader } from "./ipfsText";
 import { createLocalNftMetadataReader, nftTokenUriAbi, vaultV2NftAbi } from "./nftMetadata";
 import { RuntimeContext } from "./runtimeStore";
-import { isValidAddress, resolveManifestBinding, ZERO_ADDRESS } from "./taxInfo";
-import { createZamaEncryptor, type ZamaEncrypt } from "./zamaEncryption";
-import { createZamaPublicDecryptor, type ZamaPublicDecrypt } from "./zamaPublic";
+import { isValidAddress, ZERO_ADDRESS } from "./taxInfo";
+import { useZamaVault, type ZamaVaultAdapter } from "./useZamaVault";
 import { resolveSafeContractWriteFeeOverrides } from "./contractWriteFees";
 import { readContractEventsInBlockRanges } from "./contractEvents";
 import { createResolvedContractRuntime } from "./resolvedContracts";
@@ -67,8 +66,8 @@ export interface RuntimeProviderProps {
   oracleReader?: OracleReader;
   nftMetadataReader?: NftMetadataReader;
   mediaUploader?: MediaUploader;
-  /** Host opt-in. The sample mode is for an isolated, synthetic preview only. */
-  zamaEncryption?: { mode: "wallet" | "sample"; encrypt: ZamaEncrypt; decryptPublicValues?: ZamaPublicDecrypt };
+  /** Optional host adapter for bound Vaults on BSC Testnet. */
+  zamaEncryption?: ZamaVaultAdapter;
   /** Host-reviewed deployment pins. Artifact declarations never grant approval. */
   nftAccountWithdrawalPolicies?: readonly NftAccountWithdrawalPolicy[];
   /** Chain-specific permission selected by the host for verified artifact bytes. */
@@ -569,57 +568,13 @@ export function VaultRuntimeProvider({ children, manifest, i18n, runtimeContext:
     sendTransaction: async () => { throw new Error("Raw transactions require a reviewed standalone App."); },
   }, { chainId, manifest, writableChains: [runtimeContext.chainId], i18n: i18nApi, notify, readIpfsText, binanceTokenMarket }), [chainRuntime, manifest, runtimeContext.chainId, i18nApi, notify, readIpfsText, binanceTokenMarket, simulateContract, writeContract]);
 
-  const currentEncryptor = useRef<FlapVaultSdk["encryptUint64"]>(undefined);
-  const currentDecryptor = useRef<FlapVaultSdk["decryptPublicValues"]>(undefined);
-  const { chainId, vaultAddress } = runtimeContext;
-  const zamaMode = zamaEncryption?.mode;
-  const encryptInput = zamaEncryption?.encrypt;
-  const decryptOutputs = zamaEncryption?.decryptPublicValues;
-  const sample = zamaMode === "sample";
-  const hasPreviewWallet = Boolean(runtimeOverrides?.previewWallet);
-  const sender = sample ? runtimeOverrides?.previewWallet?.address : accountAddress;
-  const senderChainId = sample ? runtimeOverrides?.previewWallet?.chainId : connectedChainId;
-  const senderConnected = sample ? runtimeOverrides?.previewWallet?.isConnected : isConnected;
-  const boundVault = Boolean(zamaMode && !manifest.mode && chainId === 97 && isValidAddress(vaultAddress)
-    && vaultAddress !== ZERO_ADDRESS && sample === hasPreviewWallet && resolveManifestBinding(manifest, runtimeContext));
-  const encryptUint64 = useMemo(() => {
-    if (!encryptInput || !boundVault || !senderConnected || !sender || senderChainId !== chainId) return;
-
-    const encrypt = createZamaEncryptor({
-      chainId,
-      vaultAddress,
-      isCurrent: () => currentEncryptor.current === encrypt,
-      getSender: async () => {
-        if (sample) return sender;
-        if (!currentContractRuntime.current) throw new Error("zama/wallet-unavailable");
-        return currentContractRuntime.current.assertWallet(sender);
-      },
-      encrypt: encryptInput,
-    });
-    return encrypt;
-  }, [boundVault, chainId, encryptInput, sample, sender, senderChainId, senderConnected, vaultAddress]);
-
-  // Public results belong to the Vault and chain. A guest can inspect them without a wallet.
-  const decryptPublicValues = useMemo(() => {
-    if (!boundVault || !decryptOutputs) return;
-    const decrypt = createZamaPublicDecryptor({
-      chainId,
-      vaultAddress,
-      isCurrent: () => currentDecryptor.current === decrypt,
-      decrypt: decryptOutputs,
-    });
-    return decrypt;
-  }, [boundVault, chainId, decryptOutputs, vaultAddress]);
-
-  useEffect(() => {
-    currentEncryptor.current = encryptUint64;
-    return () => { currentEncryptor.current = undefined; };
-  }, [encryptUint64]);
-
-  useEffect(() => {
-    currentDecryptor.current = decryptPublicValues;
-    return () => { currentDecryptor.current = undefined; };
-  }, [decryptPublicValues]);
+  const { encryptUint64, decryptPublicValues } = useZamaVault({
+    adapter: runtimeOverrides?.previewWallet ? undefined : zamaEncryption,
+    context: runtimeContext,
+    manifest,
+    sender: isConnected && connectedChainId === runtimeContext.chainId ? accountAddress : undefined,
+    walletRuntime: currentContractRuntime,
+  });
 
   const sdk = useMemo<FlapVaultSdk>(
     () => ({

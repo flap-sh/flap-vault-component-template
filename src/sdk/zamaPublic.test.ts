@@ -1,25 +1,27 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { decodeFunctionData, encodeAbiParameters, parseAbi, parseAbiParameters, zeroAddress, zeroHash, type Hex } from "viem";
+import { encodeAbiParameters, parseAbiParameters, zeroAddress, zeroHash, type Hex } from "viem";
 // @ts-expect-error Node's type-stripping runner needs the source extension.
 import { createZamaPublicDecryptor, type ZamaPublicDecrypt } from "./zamaPublic.ts";
-// @ts-expect-error Node's type-stripping runner needs the source extension.
-import { previewSettlement, settlementHandles as handles } from "../shell/localZamaSettlement.ts";
 
-const vaultAddress = "0xD4f69Fa58b874450994f0D0123247CdaC21cEEd4";
+const vaultAddress = "0x2222222222222222222222222222222222222222";
 const options = { chainId: 97, vaultAddress, isCurrent: () => true } as const;
-const abi = parseAbi(["function verifySelection(uint256, uint8, uint64[], bytes)"]);
+// Synthetic chain 97 computed outputs: a bool and two uint64s.
+const handles = [
+  `0x${"af".repeat(21)}ff00000000000000610000`,
+  `0x${"bc".repeat(21)}ff00000000000000610500`,
+  `0x${"cd".repeat(21)}ff00000000000000610500`,
+] as const;
 
-function fixture(mask = 6, payouts: [bigint, bigint, bigint] = [0n, 20337n, 19294n]) {
-  const values = [mask, ...payouts];
+function fixture(values: [boolean, bigint, bigint] = [true, 0n, 911n]) {
   return {
-    clearValues: Object.fromEntries(handles.map((h, i) => [h, values[i]] as const).reverse()),
-    abiEncodedClearValues: encodeAbiParameters(parseAbiParameters("uint8,uint64,uint64,uint64"), [mask, ...payouts]),
+    clearValues: Object.fromEntries(handles.map((handle, i) => [handle, values[i]] as const).reverse()),
+    abiEncodedClearValues: encodeAbiParameters(parseAbiParameters("bool,uint64,uint64"), values),
     decryptionProof: "0x1234" as Hex,
   };
 }
 
-test("one immutable request preserves public handle order, masked zero, proof and calldata", async () => {
+test("one immutable request preserves public handle order, zero values and proof", async () => {
   const calls: (readonly Hex[])[] = [];
   const decrypt = createZamaPublicDecryptor({ ...options, decrypt: async ordered => {
     calls.push(ordered);
@@ -31,9 +33,6 @@ test("one immutable request preserves public handle order, masked zero, proof an
   const result = await pending;
   assert.deepEqual(calls, [handles]);
   assert.deepEqual(result, fixture());
-  const { calldata } = previewSettlement(result);
-  assert.equal(calldata.slice(0, 10), "0x8f2d653f");
-  assert.deepEqual(decodeFunctionData({ abi, data: calldata }).args, [2n, 6, [0n, 20337n, 19294n], "0x1234"]);
 });
 
 test("preserves full uint64 precision, caller key casing and variable-length proofs", async () => {
@@ -41,10 +40,10 @@ test("preserves full uint64 precision, caller key casing and variable-length pro
   const first = `0x${handles[0].slice(2).toUpperCase()}` as Hex;
   const proof: Hex = `0x${"af".repeat(489)}`;
   const decrypt = createZamaPublicDecryptor({ ...options, decrypt: async () => ({
-    ...fixture(1, [max, 0n, 0n]), decryptionProof: proof,
+    ...fixture([false, max, 0n]), decryptionProof: proof,
   }) });
   const result = await decrypt([first, ...handles.slice(1)]);
-  assert.equal(result.clearValues[first], 1);
+  assert.equal(result.clearValues[first], false);
   assert.equal(result.clearValues[handles[1]], max);
   assert.equal(result.decryptionProof, proof);
 });
@@ -66,7 +65,7 @@ test("keeps repeated public handles in their original positions in the proof", a
   assert.deepEqual(list.map(handle => clearValues[handle]), [42n, 0n, 42n]);
 });
 
-test("rejects input bids, invalid outputs, other chains and oversized requests before contacting the host", async () => {
+test("rejects input handles, invalid outputs, other chains and oversized requests before contacting the host", async () => {
   let calls = 0;
   const decrypt = async () => { calls++; return fixture(); };
   const read = createZamaPublicDecryptor({ ...options, decrypt });
@@ -88,7 +87,7 @@ test("rejects mismatched ABI, substituted handles, unsafe clear values and malfo
   delete missing[handles[1]];
   const invalid: Awaited<ReturnType<ZamaPublicDecrypt>>[] = [
     { ...sample, abiEncodedClearValues: "0x12" },
-    { ...sample, abiEncodedClearValues: fixture(6, [0n, 19294n, 20337n]).abiEncodedClearValues },
+    { ...sample, abiEncodedClearValues: fixture([true, 911n, 0n]).abiEncodedClearValues },
     { ...sample, clearValues: missing },
     { ...sample, clearValues: { ...missing, [zeroHash]: 0n } },
     { ...sample, clearValues: { ...sample.clearValues, [zeroHash]: 0n } },
@@ -100,7 +99,6 @@ test("rejects mismatched ABI, substituted handles, unsafe clear values and malfo
   for (const result of invalid) {
     await assert.rejects(createZamaPublicDecryptor({ ...options, decrypt: async () => result })(handles), /zama\/invalid-/);
   }
-  assert.throws(() => previewSettlement(fixture(1)), /inconsistent-settlement/);
 });
 
 test("rejects concurrent and stale reads, masks provider errors and allows retry", async () => {

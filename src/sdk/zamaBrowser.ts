@@ -4,6 +4,7 @@ import { ViemProvider } from "@zama-fhe/sdk/viem";
 import { web } from "@zama-fhe/sdk/web";
 import { createPublicClient, http, type Hex } from "viem";
 import type { ZamaInput } from "./zamaEncryption";
+import { zamaChainId } from "./zamaContext";
 
 const timeout = 180_000;
 const publicClient = createPublicClient({ transport: http(bscTestnet.network), ccipRead: false });
@@ -22,7 +23,7 @@ function createBrowserSdk() {
 let sdk: ReturnType<typeof createBrowserSdk> | undefined;
 
 async function getTestnetSdk() {
-  if (bscTestnet.id !== 97 || await publicClient.getChainId() !== 97) throw new Error("zama/wrong-chain");
+  if (bscTestnet.id !== zamaChainId || await publicClient.getChainId() !== zamaChainId) throw new Error("zama/wrong-chain");
   return sdk ??= createBrowserSdk();
 }
 

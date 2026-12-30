@@ -408,7 +408,6 @@ export const getWalletClient=async()=>globalThis.env.walletClient;export const s
    const manifest = { ...hostManifest, match: { bindings: [{ chainId: 97, vaultAddresses: [vaultAddress] }] } };
    const inputs = [];
    const adapter = {
-     mode: "wallet",
      encrypt: async input => {
        inputs.push(input);
        return { encryptedValues: ["0x" + "ab".repeat(32)], inputProof: "0x0102" };
@@ -422,49 +421,50 @@ export const getWalletClient=async()=>globalThis.env.walletClient;export const s
    env.state.chain = 97;
    const disabled = await render(context);
    const wrongVault = await render({ ...context, vaultAddress: original.vaultAddress }, adapter);
-   const spoof = await render({ ...context, previewWallet: { address: env.state.user, chainId: 97, isConnected: true } }, adapter);
+   const previewContext = { ...context, previewWallet: { address: env.state.user, chainId: 97, isConnected: true } };
+   const preview = await render(previewContext, adapter);
+   const legacySample = { ...adapter, mode: "sample" };
+   const sampleWithoutPreview = await render(context, legacySample);
+   const sampleWithPreview = await render(previewContext, legacySample);
+   const explicitWallet = await render(context, { ...adapter, mode: "wallet" });
+   await explicitWallet(42n);
    const encrypt = await render(context, adapter);
-   const result = await encrypt(12345n);
+   const encryptOnly = !sdk.decryptPublicValues;
+   const result = await encrypt(73n);
    const sameBinding = await render({ ...context }, adapter) === encrypt;
    env.state.chain = 56;
-   const staleRejected = await encrypt(12345n).then(() => false, () => true);
+   const staleRejected = await encrypt(73n).then(() => false, () => true);
    await rerenderProvider(original);
    return {
-     unavailable: [wrongChain, disabled, wrongVault, spoof].every(method => method === undefined),
-     sameBinding, staleRejected, inputs, result, sender: env.state.user, vaultAddress, sends: env.state.sends,
+     unavailable: [wrongChain, disabled, wrongVault, preview, sampleWithPreview, sampleWithoutPreview].every(method => method === undefined),
+     encryptOnly, sameBinding, staleRejected, inputs, result, sender: env.state.user, vaultAddress, sends: env.state.sends,
    };
  });
  assert.equal(zama.unavailable, true);
+ assert.equal(zama.encryptOnly, true);
  assert.equal(zama.sameBinding, true);
  assert.equal(zama.staleRejected, true);
  assert.equal(zama.sends, 0);
- assert.deepEqual(zama.inputs, [{ sender: zama.sender, vaultAddress: zama.vaultAddress, value: 12345n }]);
+ assert.deepEqual(zama.inputs, [42n, 73n].map(value => ({ sender: zama.sender, vaultAddress: zama.vaultAddress, value })));
  assert.deepEqual(zama.result, { handle: "0x" + "ab".repeat(32), inputProof: "0x0102" });
- // Public AuctionSelectionComputed outputs for round 2, in mask and payout slot order.
- const handles = [
-   "0x8adfa45f915637c5366b987bdf548eca46b0151ec7ff00000000000000610200",
-   "0xbbded469e0c8b0eeb79aee431f9107d802e2abdf31ff00000000000000610500",
-   "0x37ea65bad25f2ca4b6d44ce1718bbb4cf0a776d121ff00000000000000610500",
-   "0xa8426d8d9607be8475153fb6d84f19b04668f17816ff00000000000000610500",
- ];
- const values = [6n, 0n, 20337n, 19294n];
+ // Synthetic computed uint64 outputs on chain 97.
+ const handles = ["af", "ce"].map(byte => "0x" + byte.repeat(21) + "ff00000000000000610500");
+ const values = [123n, 0n];
  const publicResult = {
    clearValues: Object.fromEntries(handles.map((handle, i) => [handle, values[i]]).reverse()),
    abiEncodedClearValues: "0x" + values.map(value => value.toString(16).padStart(64, "0")).join(""),
    decryptionProof: "0x1234",
  };
- const settlement = await page.evaluate(async ({ handles, publicResult }) => {
+ const publicRead = await page.evaluate(async ({ handles, publicResult }) => {
    const original = hostContext;
    const user = env.state.user;
-   env.state.user = undefined;
-   const vaultAddress = "0xD4f69Fa58b874450994f0D0123247CdaC21cEEd4";
+   const originalChain = env.state.chain;
+   const vaultAddress = "0x" + "cd".repeat(20);
    const context = { chainId: 97, vaultAddress };
    const bindings = [97, 56].map(chainId => ({ chainId, vaultAddresses: [vaultAddress] }));
    const manifest = { ...hostManifest, match: { bindings } };
    const requests = [];
    const adapter = {
-     mode: "wallet",
-     encrypt: async () => { throw new Error("Public reads must not encrypt"); },
      decryptPublicValues: async orderedHandles => {
        requests.push([...orderedHandles]);
        return publicResult;
@@ -474,9 +474,20 @@ export const getWalletClient=async()=>globalThis.env.walletClient;export const s
      await rerenderProvider(runtimeContext, { manifest, zamaEncryption });
      return sdk.decryptPublicValues;
    }
+   env.state.chain = 97;
+   const connectedRead = await render(context, adapter);
+   const decryptOnly = sdk.wallet.isConnected && typeof connectedRead === "function" && !sdk.encryptUint64;
+   env.state.user = undefined;
+   env.state.chain = originalChain;
    const disabled = await render(context);
    const wrongChain = await render({ ...context, chainId: 56 }, adapter);
-   const spoof = await render({ ...context, previewWallet: { address: user, chainId: 97, isConnected: true } }, adapter);
+   const previewContext = { ...context, previewWallet: { address: user, chainId: 97, isConnected: true } };
+   const preview = await render(previewContext, adapter);
+   const legacySample = { ...adapter, mode: "sample" };
+   const sampleWithPreview = await render(previewContext, legacySample);
+   const sampleWithoutPreview = await render(context, legacySample);
+   const explicitWallet = await render(context, { ...adapter, mode: "wallet" });
+   await explicitWallet(handles);
    const decrypt = await render(context, adapter);
    const guest = !sdk.wallet.isConnected && !sdk.wallet.address && !sdk.encryptUint64;
    const result = await decrypt(handles);
@@ -485,17 +496,18 @@ export const getWalletClient=async()=>globalThis.env.walletClient;export const s
    env.state.user = user;
    await rerenderProvider(original);
    return {
-     unavailable: [disabled, wrongChain, wrongVault, spoof].every(method => method === undefined),
-     guest, result, requests, staleRejected, sends: env.state.sends, connects: env.connectCalls,
+     unavailable: [disabled, wrongChain, wrongVault, preview, sampleWithPreview, sampleWithoutPreview].every(method => method === undefined),
+     decryptOnly, guest, result, requests, staleRejected, sends: env.state.sends, connects: env.connectCalls,
    };
  }, { handles, publicResult });
- assert.equal(settlement.unavailable, true);
- assert.equal(settlement.guest, true);
- assert.equal(settlement.staleRejected, true);
- assert.equal(settlement.sends, 0);
- assert.equal(settlement.connects, 0);
- assert.deepEqual(settlement.requests, [handles]);
- assert.deepEqual(settlement.result, publicResult);
+ assert.equal(publicRead.unavailable, true);
+ assert.equal(publicRead.decryptOnly, true);
+ assert.equal(publicRead.guest, true);
+ assert.equal(publicRead.staleRejected, true);
+ assert.equal(publicRead.sends, 0);
+ assert.equal(publicRead.connects, 0);
+ assert.deepEqual(publicRead.requests, [handles, handles]);
+ assert.deepEqual(publicRead.result, publicResult);
  const identity=await page.evaluate(async()=>{const first=sdk;sdk.notify.info('test');await new Promise(r=>setTimeout(r,30));return sdk===first;});assert(identity,'Provider notification must not rebuild SDK when default policies are absent');
  const receipts=await page.evaluate(async()=>{
   const hash='0x'+'ab'.repeat(32);

@@ -3,12 +3,13 @@
 import { useEffect, useState } from "react";
 import { encodeFunctionData, parseAbi, size, toHex, type Hex } from "viem";
 import { useLang } from "@/src/i18n/useLang";
-import { useFlapSdk, type Address, type VaultManifest } from "@/src/sdk";
+import { useFlapSdk, type VaultManifest } from "@/src/sdk";
+import { createZamaEncryptor } from "@/src/sdk/zamaEncryption";
 import { VaultRuntimeProvider } from "@/src/sdk/host";
 import { decryptZamaPublicValues, encryptZamaUint64 } from "@/src/sdk/zama";
 import { Alert, Button, Card, CardContent, CardDescription, CardHeader, DetailTile, StatusBadge } from "@/src/ui";
-import copy from "./localZamaDemo.i18n.json";
-import { previewSettlement, settlementHandles } from "./localZamaSettlement";
+import copy from "./i18n.json";
+import { previewSettlement, settlementHandles } from "./settlement";
 
 const chainId = 97;
 const vaultAddress = "0xD4f69Fa58b874450994f0D0123247CdaC21cEEd4";
@@ -23,28 +24,35 @@ const offerAbi = parseAbi([
   "function registerEncryptedOffer(uint256 roundId, uint256 lockId, bytes32 encryptedAsk, bytes inputProof) returns (address escrow)",
 ]);
 
+type EncryptSample = ReturnType<typeof createZamaEncryptor>;
+
 export function LocalZamaDemo() {
   const { languageCode } = useLang();
-  const [address, setAddress] = useState<Address>();
+  const [encryptSample, setEncryptSample] = useState<EncryptSample>();
   useEffect(() => {
-    setAddress(toHex(crypto.getRandomValues(new Uint8Array(20))));
+    // Only this local example uses a synthetic sender. It never connects a wallet.
+    const sender = toHex(crypto.getRandomValues(new Uint8Array(20)));
+    let active = true;
+    const encrypt = createZamaEncryptor({
+      chainId,
+      vaultAddress,
+      getSender: async () => sender,
+      isCurrent: () => active,
+      encrypt: encryptZamaUint64,
+    });
+    setEncryptSample(() => encrypt);
+    return () => { active = false; };
   }, []);
-  if (!address) return null;
 
   return (
     <VaultRuntimeProvider
       manifest={manifest}
       locale={languageCode}
       i18n={copy}
-      zamaEncryption={{ mode: "sample", encrypt: encryptZamaUint64, decryptPublicValues: decryptZamaPublicValues }}
-      runtimeContext={{
-        chainId,
-        vaultAddress,
-        userAddress: address,
-        previewWallet: { address, chainId, isConnected: true },
-      }}
+      zamaEncryption={{ decryptPublicValues: decryptZamaPublicValues }}
+      runtimeContext={{ chainId, vaultAddress }}
     >
-      <DemoCards />
+      <DemoCards encryptSample={encryptSample} />
     </VaultRuntimeProvider>
   );
 }
@@ -71,16 +79,15 @@ function PayloadDetails({ label, value, method }: { label: string; value: Hex; m
   );
 }
 
-function DemoCards() {
-  const sdk = useFlapSdk();
-  const { t } = sdk.i18n;
+function DemoCards({ encryptSample }: { encryptSample?: EncryptSample }) {
+  const { t } = useFlapSdk().i18n;
   const [state, setState] = useState<DemoState>({ status: "idle" });
 
   async function encrypt() {
-    if (!sdk.encryptUint64 || state.status === "pending") return;
+    if (!encryptSample || state.status === "pending") return;
     setState({ status: "pending" });
     try {
-      const { handle, inputProof } = await sdk.encryptUint64(samplePrice);
+      const { handle, inputProof } = await encryptSample(samplePrice);
       const calldata = encodeFunctionData({
         abi: offerAbi,
         functionName: "registerEncryptedOffer",
@@ -104,11 +111,11 @@ function DemoCards() {
         </CardHeader>
         <CardContent className="space-y-4">
           <DetailTile label={t("price")} value={samplePrice.toString()} detail={t("fixture")} />
-          <Button className="w-full" disabled={!sdk.encryptUint64} loading={state.status === "pending"} onClick={encrypt}>
+          <Button className="w-full" disabled={!encryptSample} loading={state.status === "pending"} onClick={encrypt}>
             {t(state.status === "pending" ? "pending" : "encrypt")}
           </Button>
           <div aria-live="polite" className="space-y-3 empty:hidden">
-            {!sdk.encryptUint64 && <Alert tone="warning">{t("unavailable")}</Alert>}
+            {!encryptSample && <Alert tone="warning">{t("unavailable")}</Alert>}
             {state.status === "failed" && <Alert tone="danger">{t("failed")} {state.code}</Alert>}
             {state.status === "ready" && (
               <>

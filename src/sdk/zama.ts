@@ -8,7 +8,7 @@ export const encryptZamaUint64: ZamaEncrypt = async (input) => {
   return encryptZamaInput(input);
 };
 
-/** Public settlement outputs only. No signer or user-decryption permit. */
+/** Read publicly decryptable outputs and the proof for the supplied handle order. */
 export const decryptZamaPublicValues: ZamaPublicDecrypt = async (handles) => {
   if (typeof window === "undefined") throw new Error("zama/browser-required");
   const { decryptPublicOutputs } = await import("./zamaBrowser");

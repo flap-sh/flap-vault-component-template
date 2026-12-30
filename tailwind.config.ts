@@ -3,7 +3,7 @@ import animate from "tailwindcss-animate";
 
 const config = {
   darkMode: ["class"],
-  content: ["./app/**/*.{ts,tsx}", "./src/**/*.{ts,tsx}", "./res/content.json", "./res/content_zh.json"],
+  content: ["./app/**/*.{ts,tsx}", "./src/**/*.{ts,tsx}", "./examples/milla-zama/**/*.tsx", "./res/content.json", "./res/content_zh.json"],
   theme: {
     container: {
       center: true,

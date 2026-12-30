@@ -1,4 +1,6 @@
 import { isAddress, zeroAddress, type Address, type Hex } from "viem";
+// @ts-expect-error Node's source tests need the TypeScript extension.
+import { isZamaVault } from "./zamaContext.ts";
 
 export interface ZamaInput {
   sender: Address;
@@ -20,7 +22,7 @@ export function createZamaEncryptor({ chainId, vaultAddress, getSender, isCurren
   let pending = false;
   return async (value: bigint) => {
     if (pending) throw new Error("zama/encryption-pending");
-    if (chainId !== 97 || !isAddress(vaultAddress) || vaultAddress === zeroAddress) throw new Error("zama/invalid-vault");
+    if (!isZamaVault(chainId, vaultAddress)) throw new Error("zama/invalid-vault");
     if (typeof value !== "bigint" || value < 0n || value >= 1n << 64n) throw new Error("zama/invalid-uint64");
     pending = true;
     try {

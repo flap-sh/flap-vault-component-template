@@ -488,7 +488,7 @@ export function FlapPreviewShell({ folderName, manifest, i18n, children }: FlapP
       hostRuntimeResult={hostRuntime}
       locale={languageCode}
       oracleReader={createLocalOracleReader()}
-      zamaEncryption={localZama ? { mode: "wallet", encrypt: encryptZamaUint64, decryptPublicValues: decryptZamaPublicValues } : undefined}
+      zamaEncryption={localZama ? { encrypt: encryptZamaUint64, decryptPublicValues: decryptZamaPublicValues } : undefined}
     >
       <div className="min-h-screen bg-background">
         <FlapNavbar manifest={manifest} />

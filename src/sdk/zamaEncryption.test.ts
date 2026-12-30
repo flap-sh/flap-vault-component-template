@@ -91,7 +91,7 @@ test("requires a single nonzero bytes32 handle and a nonzero whole-byte proof", 
   }
 });
 
-test("blocks concurrent bids, redacts provider errors and permits a retry", async () => {
+test("blocks concurrent encryption requests, redacts provider errors and permits a retry", async () => {
   const pending = Promise.withResolvers<typeof result>();
   let calls = 0;
   const encrypt = createZamaEncryptor({
@@ -104,9 +104,9 @@ test("blocks concurrent bids, redacts provider errors and permits a retry", asyn
   const first = encrypt(1n);
   await assert.rejects(encrypt(1n));
   assert.equal(calls, 1);
-  pending.reject(new Error("private bid value"));
+  pending.reject(new Error("sensitive input value"));
   await assert.rejects(first, (error) => {
-    assert.doesNotMatch(inspect(error), /private bid value/);
+    assert.doesNotMatch(inspect(error), /sensitive input value/);
     return true;
   });
   assert.deepEqual(await encrypt(2n), { handle, inputProof });

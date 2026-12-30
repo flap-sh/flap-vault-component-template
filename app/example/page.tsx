@@ -5,7 +5,7 @@ export default async function ExamplePage({ searchParams }: { searchParams: Prom
   if (process.env.NODE_ENV === "development" && (await searchParams).localZama === "1") {
     const host = (await headers()).get("host") ?? "";
     if (/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(host)) {
-      const { LocalZamaDemo } = await import("@/src/shell/LocalZamaDemo");
+      const { LocalZamaDemo } = await import("@/examples/milla-zama/LocalZamaDemo");
       return <LocalZamaDemo />;
     }
   }

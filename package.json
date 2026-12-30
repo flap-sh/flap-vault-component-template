@@ -54,7 +54,7 @@
     "test:nft-account-withdrawal": "node --experimental-strip-types --test src/sdk/nftAccountWithdrawal.test.ts scripts/nft-account-policy.test.mjs scripts/nft-account-checker.test.mjs",
     "test:resolved-contracts": "node --experimental-strip-types --test src/sdk/resolvedContracts.test.ts scripts/resolved-contract-policy.test.mjs scripts/resolved-contract-checker.test.mjs",
     "test:runtime-provider": "node scripts/runtime-provider-browser.test.mjs",
-    "test:zama": "node --experimental-strip-types --test src/sdk/zamaEncryption.test.ts src/sdk/zamaPublic.test.ts",
+    "test:zama": "node --experimental-strip-types --test src/sdk/zamaEncryption.test.ts src/sdk/zamaPublic.test.ts examples/milla-zama/settlement.test.ts",
     "app:scaffold": "node scripts/app-scaffold.mjs",
     "test:mini-app": "node --experimental-strip-types --test src/sdk/miniApp.test.mjs",
     "test:mini-app-routing": "node --experimental-strip-types --test src/sdk/miniAppRouting.test.mjs scripts/mini-app-routing-policy.test.mjs && node scripts/test-mini-app-routing-browser.mjs",

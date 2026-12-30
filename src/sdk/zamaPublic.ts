@@ -1,4 +1,6 @@
-import { hexToBytes, isAddress, isHex, sliceHex, zeroAddress, type Address, type Hex } from "viem";
+import { hexToBytes, isAddress, isHex, sliceHex, type Address, type Hex } from "viem";
+// @ts-expect-error Node's source tests need the TypeScript extension.
+import { isZamaVault } from "./zamaContext.ts";
 
 export interface ZamaPublicValues {
   /** Keyed by the original handles. Use the request order when building a contract call. */
@@ -15,7 +17,7 @@ export type ZamaPublicDecrypt = (handles: readonly Hex[]) => Promise<{
 }>;
 
 // FHEVM v0 handles encode the computation index, chain, type and version in the
-// last 11 bytes. Only computed outputs (index ff) may enter this settlement path.
+// last 11 bytes. Only computed outputs (index ff) may enter public decryption.
 // Zama still checks the on-chain public decryption ACL and the KMS signatures.
 // FHE type IDs 0..8. Boolean takes two bits, type 1 is retired, type 7 is an address.
 const widths = [2, 0, 8, 16, 32, 64, 128, 160, 256] as const;
@@ -83,14 +85,14 @@ export function createZamaPublicDecryptor({ chainId, vaultAddress, isCurrent, de
   let pending = false;
   return async (input: readonly Hex[]): Promise<ZamaPublicValues> => {
     if (pending) throw new Error("zama/decryption-pending");
-    if (chainId !== 97 || !isAddress(vaultAddress) || vaultAddress === zeroAddress) throw new Error("zama/invalid-vault");
+    if (!isZamaVault(chainId, vaultAddress)) throw new Error("zama/invalid-vault");
     if (!isCurrent()) throw new Error("zama/context-changed");
     const request = readHandles(input, chainId);
     pending = true;
     try {
       let result;
       try {
-        // One proof binds the entire sequence, including repeated values and zero payouts.
+        // The proof covers the entire ordered sequence, including repeated handles.
         result = await decrypt(request.handles);
       } catch {
         throw new Error("zama/decryption-failed");

@@ -164,7 +164,7 @@ Package version: \`${packageIdentity.version}\`. Source commit: \`${gitHead}\`.
 - \`./sdk\`: component-facing SDK hooks, helpers, types, and local oracle reader helper
 - \`./ui\`: shared UI primitives
 - \`./host\`: host-only provider, runtime preflight helpers and the browser-safe same-origin presentation fetcher
-- \`./zama\`: opt-in browser adapter for BSC Testnet Vaults. Use Node 22+ with optional dependencies installed. Pass \`zamaEncryption={{ mode: "wallet", encrypt: encryptZamaUint64, decryptPublicValues: decryptZamaPublicValues }}\` to the host provider to enable \`sdk.encryptUint64(value)\` and wallet-free \`sdk.decryptPublicValues(handles)\`. Supply computed public outputs in proof order.
+- \`./zama\`: opt-in browser adapter for BSC Testnet Vaults. Use Node 22+ with optional dependencies installed. Pass \`zamaEncryption={{ encrypt: encryptZamaUint64, decryptPublicValues: decryptZamaPublicValues }}\` to the host provider to enable \`sdk.encryptUint64(value)\` and wallet-free \`sdk.decryptPublicValues(handles)\`. Supply computed public outputs in proof order.
 - \`./server\`: server-side presentation, runtime oracle-registry helpers, controlled image/text upload handler, and the Vault V2 NFT metadata/media resolver
 
 See \`runtime-contract.json\` for the machine-readable subpath contract.
