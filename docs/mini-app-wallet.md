@@ -195,3 +195,65 @@ The template and Workbench use their enclosing host wallet provider, without inj
 Workbench prints `review.standaloneWallet` and displays the complete declared policy for human review. Upload, source hash, endpoint, asset and npm provenance checks remain required. New helper/policy files are explicitly included in Vercel validator tracing. No contract or endpoint receives implicit approval.
 
 The published stable runtime is `0.1.38` on latest, with source `1220ee9813f73eafd434decb365a08ae6a681445`. Hosts must pin the same exact package and lockfile with matching validation inputs; source ZIPs retain the exact published version/gitHead and matching runtime/build/protocol inputs. App commands and CI use main/latest. Local canaries and mock transports remain integration tests, not uploaded ZIP provenance or proof of a project’s live launch/trade/claim flow. See [release status](main-migration.md).
+
+## ERC-1155 operator approval
+
+This feature requires a standalone v2 Mini App, BSC mainnet (56), a Runtime
+with `sdkFeatures.appErc1155Approval = 1`, and a host that passes the verified
+Portal release to the Runtime. Stable 0.1.56 does not support this feature.
+
+Declare one fixed market proxy and one NFT proxy for the entire package.
+Replace the address placeholders with the audited proxies and keep the existing
+market methods. The Runtime derives the operator from the market entry.
+
+```json
+{
+  "walletChains": [56],
+  "walletContracts": [{
+    "id": "share-market",
+    "chainId": 56,
+    "address": "<market UUPS proxy>",
+    "erc1155Approval": { "allowlist": ["<ShareNFT BeaconProxy>"] }
+  }]
+}
+```
+
+The operator can move **all current and future holdings under that NFT
+contract**, including unlisted shares. No token ID or quantity limit applies.
+Explain the scope before the seller lists shares or accepts a bid. Browsing and
+buying do not need approval. Use the connected account and the declared chain.
+Keep the action disabled while pending and discard stale results after an
+account or chain change.
+
+```ts
+const sdk = useFlapSdk({ chainId: 56 })
+const target = { contractId: "share-market", token: shareNftAddress } as const
+
+// Invoke from a deliberate seller action or a separate revocation button.
+async function setMarketPermission(approved: boolean) {
+  const owner = sdk.wallet.address
+  if (!owner || sdk.wallet.chainId !== 56) return false
+  if (await sdk.isNftApprovedForAll(target) === approved) return true
+  const hash = await sdk.setNftApprovalForAll({ ...target, approved })
+  const receipt = await sdk.waitForTx(hash)
+  return receipt.status === "success" && sdk.wallet.address === owner &&
+    sdk.wallet.chainId === 56 && await sdk.isNftApprovedForAll(target) === approved
+}
+```
+
+Process each hash once. Stop on refusal, failed simulation, a reverted receipt,
+an exception or a state mismatch. Never call raw `setApprovalForAll` or pass
+an operator, transaction data, endpoint or approval proof from the component.
+The SDK checks Workbench immediately before submission. A positive on-chain
+read only describes the current wallet allowance. A new package needs a new
+signed review, even when only the component changes.
+
+Offer a separate revoke button with `approved: false`. Prompt sellers to
+cancel open orders before transferring or redeeming shares, then revoke any
+unused permission. Cancelling orders, delisting and withdrawing platform
+approval leave existing on-chain permissions active. With a verified active
+binding and unchanged implementations, a withdrawn or expired review still
+allows revocation. If the app is unavailable, use wallet approval management
+or call `setApprovalForAll(originalMarketProxy, false)` on the verified
+ShareNFT proxy and confirm that `isApprovedForAll(owner, originalMarketProxy)`
+returns false. Check for outstanding orders before granting permission again.

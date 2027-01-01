@@ -377,10 +377,11 @@ function MiniAppProbe() {
   React.useEffect(() => { globalThis.miniAppRenders = (globalThis.miniAppRenders || 0) + 1; });
   return null;
 }
-globalThis.renderMiniApp = async (endpoints) => {
+globalThis.unmountMiniApp = () => miniAppRoot.unmount();
+globalThis.renderMiniApp = async (endpoints, props) => {
   const before = globalThis.miniAppRenders || 0;
   miniAppRoot.render(React.createElement(MiniAppRuntimeProvider, {
-    manifest: { ...miniAppManifest, endpoints }, session: guestSession, i18n: { locale: 'en', t: key => key }, notify: {},
+    manifest: { ...miniAppManifest, endpoints }, session: guestSession, i18n: { locale: 'en', t: key => key }, notify: {}, ...props,
   }, React.createElement(MiniAppProbe)));
   while ((globalThis.miniAppRenders || 0) === before) await new Promise(requestAnimationFrame);
 };
@@ -394,6 +395,7 @@ export const useSwitchChain=()=>({switchChainAsync,isPending:false});
 export const usePublicClient=()=>globalThis.env.client;export const useWalletClient=()=>({data:globalThis.env.walletClient});
 export const useBalance=()=>({data:undefined});`;
  const wagmiActions=`export const getAccount=()=>({address:globalThis.env.state.user,chainId:globalThis.env.state.chain,isConnected:true});
+export const watchAccount=(_config,{onChange})=>{globalThis.env.accountChanged=onChange;return()=>{delete globalThis.env.accountChanged;}};
 export const getPublicClient=(_config,{chainId})=>globalThis.env.clients[chainId];
 export const getWalletClient=async()=>globalThis.env.walletClient;export const switchChain=async()=>{};export const disconnect=()=>{};`;
  await build({absWorkingDir:ROOT,nodePaths:[path.join(ROOT,'node_modules')],stdin:{contents:entry,resolveDir:ROOT,sourcefile:'provider-harness.tsx',loader:'tsx'},outfile:path.join(tmp,'app.js'),bundle:true,format:'esm',platform:'browser',jsx:'automatic',plugins:[{name:'provider-fixtures',setup(b){b.onResolve({filter:/^wagmi(?:\/actions)?$/},({path})=>({path,namespace:'fixture'}));b.onResolve({filter:/^@\/src\/ui$/},()=>({path:'ui',namespace:'fixture'}));b.onLoad({filter:/.*/,namespace:'fixture'},({path})=>({contents:path==='wagmi'?wagmi:path==='wagmi/actions'?wagmiActions:'export const Alert=()=>null;',loader:'js'}));}}]});
@@ -782,5 +784,78 @@ export const getWalletClient=async()=>globalThis.env.walletClient;export const s
   writeContract:decodedCheckpointError,
  });
  }
- assert.deepEqual(errors,[]);console.log('Provider browser checks passed ('+(packaged?'package':'source')+'), including legacy and TAPEX v1.3 assembly methods, mocked claim payouts and reverted receipts, bounded token spending, and project isolation on BNB chains 56 and 97.');
+ const approval = await page.evaluate(async () => {
+   const token = "0x" + "a".repeat(40);
+   const operator = "0x" + "b".repeat(40);
+   const contractId = "nft-market";
+   const manifest = {
+     artifactId: "vaultui_nft-market_" + "0".repeat(26), slug: "nft-market", schemaVersion: 2,
+     mode: "mini-app", appModel: "standalone", match: { bindings: [] }, walletChains: [56],
+     walletContracts: [{ id: contractId, chainId: 56, address: operator, erc1155Approval: { allowlist: [token] } }],
+   };
+   const releaseContext = {
+     preview: false, slug: manifest.slug, artifactId: manifest.artifactId, registryChainId: 56, version: "v1",
+     releaseManifestHash: "0x" + "1".repeat(64), assetHashes: { manifestSha256: "2".repeat(64), componentSha256: "3".repeat(64) },
+   };
+   const owner = "0x" + "9".repeat(40);
+   const session = { address: owner, isConnected: true };
+   const sent = [];
+   env.state.user = owner;
+   env.state.chain = 56;
+   env.walletClient = {
+     account: { address: owner }, chain: { id: 56 },
+     writeContract: async ({ address, args }) => { sent.push([address, ...args]); return "0x" + "4".repeat(64); },
+   };
+   const runtime = { ...walletRuntime, getCode: async () => "0x60", readContract: async () => false, simulateContract: async () => {} };
+   const render = (props = {}) => renderMiniApp(undefined, { manifest, releaseContext, runtime, session, ...props });
+   const request = () => miniAppSdk.forChain(56).setNftApprovalForAll({ contractId, token, approved: true })
+     .then(() => "sent", error => error.message);
+   window.confirm = () => true;
+   let waitForDecision;
+   window.fetch = async url => {
+     const target = Object.fromEntries(new URL(url).searchParams);
+     for (const key of ["protocolVersion", "chainId", "registryChainId"]) target[key] = Number(target[key]);
+     await waitForDecision?.();
+     return Response.json({ status: "approved", target, revision: 1 });
+   };
+   const failures = {};
+   for (const [key, props] of Object.entries({
+     preview: { releaseContext: { preview: true } }, legacy: { releaseContext: undefined },
+     otherWallet: { session: { ...session, address: operator } },
+   })) {
+     await render(props);
+     miniAppSdk.context.releaseContext = releaseContext;
+     miniAppSdk.forChain(56).context.manifest.releaseContext = releaseContext;
+     failures[key] = await request();
+   }
+   await render();
+   const hidden = !("releaseContext" in miniAppSdk.context) && !("releaseContext" in miniAppSdk.forChain(56).context);
+   const success = await request();
+   for (const key of ["manifest", "release", "chain", "account", "walletEvent", "duplicate", "unmount"]) {
+     const entered = Promise.withResolvers();
+     const gate = Promise.withResolvers();
+     waitForDecision = () => { entered.resolve(); return gate.promise; };
+     const pending = request();
+     await entered.promise;
+     if (key === "manifest") await render({ manifest: { ...manifest, slug: "other-app" } });
+     if (key === "release") await render({ releaseContext: { ...releaseContext, version: "v2" } });
+     if (key === "chain") { env.state.chain = 97; await render(); env.state.chain = 56; }
+     if (key === "account") { env.state.user = operator; await render({ session: { ...session, address: operator } }); env.state.user = owner; }
+     if (key === "walletEvent") env.accountChanged();
+     if (key === "unmount") unmountMiniApp();
+     else await render();
+     if (key === "duplicate") failures.duplicate = await request();
+     gate.resolve();
+     failures[key === "duplicate" ? "first" : key] = await pending;
+   }
+   return { hidden, failures, success, sent, token, operator };
+ });
+ assert(approval.hidden);
+ assert.equal(approval.success, "sent");
+ assert.equal(approval.failures.first, "sent");
+ for (const [name, message] of Object.entries(approval.failures)) {
+   if (name !== "first") assert.notEqual(message, "sent", name);
+ }
+ assert.deepEqual(approval.sent, Array(2).fill([approval.token, approval.operator, true]));
+ assert.deepEqual(errors,[]);console.log('Provider browser checks passed ('+(packaged?'package':'source')+'), including ERC-1155 approval lifetimes, legacy and TAPEX v1.3 assembly methods, mocked claim payouts and reverted receipts, bounded token spending, and project isolation on BNB chains 56 and 97.');
 } finally {await browser?.close();if(server)await new Promise(r=>server.close(r));await rm(tmp,{recursive:true,force:true});}

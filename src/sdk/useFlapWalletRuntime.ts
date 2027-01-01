@@ -1,7 +1,7 @@
 "use client";
 import { useMemo, useRef } from "react";
 import { useAccount, useConfig } from "wagmi";
-import { getAccount, getPublicClient, getWalletClient, switchChain, disconnect } from "wagmi/actions";
+import { getAccount, getPublicClient, getWalletClient, switchChain, disconnect, watchAccount } from "wagmi/actions";
 import { decodeFunctionResult, encodeFunctionData } from "viem";
 import type { Address, ContractReadRequest, MediaUploader } from "./types";
 import type { FlapWalletRuntime } from "./flapChainRuntime";
@@ -37,12 +37,17 @@ export function useFlapWalletRuntime({ connect, readOnly = false, mediaUploader 
       chains: config.chains.map((chain) => ({ id: chain.id, name: chain.name, explorerBaseUrl: chain.blockExplorers?.default.url })), readOnly,
       resolvePresaleApproval,
       getAccount: () => { const current = getAccount(config); return { address: current.address, chainId: current.chainId, isConnected: current.isConnected }; },
+      watchAccount: onChange => watchAccount(config, { onChange }),
       generation: `${account.address ?? ""}:${account.chainId ?? ""}:${account.isConnected}`,
       connect: () => connectRef.current(), disconnect: () => { void disconnect(config); },
       switchChain: async (chainId) => { if (readOnly) throw new Error("Preview fixtures cannot switch a wallet."); await switchChain(config, { chainId }); },
       readContract,
       simulateContract: async (chainId, request) => (await publicClient(chainId).simulateContract(request as never)).result,
-      writeContract: async (chainId, request) => (await walletClient(chainId, request.account)).writeContract(request as never),
+      writeContract: async (chainId, request, beforeSubmit) => {
+        const client = await walletClient(chainId, request.account);
+        beforeSubmit?.();
+        return client.writeContract(request as never);
+      },
       sendTransaction: async (chainId, request) => (await walletClient(chainId, request.account)).sendTransaction(request as never),
       waitForTx: async (chainId, hash) => { const receipt = await pollTransactionReceipt(publicClient(chainId), hash); return { hash: receipt.transactionHash, status: receipt.status, blockNumber: receipt.blockNumber, logs: receipt.logs }; },
       getCode: (chainId, address) => publicClient(chainId).getCode({ address }),

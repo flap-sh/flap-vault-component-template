@@ -2,6 +2,7 @@ import ts from "typescript";
 import { isStandaloneApp } from "./standalone-app.mjs";
 import { parseAppWalletContracts } from "../src/sdk/appWalletPolicy.mjs";
 const erc20Methods = new Set(["readErc20Approval", "approveErc20"]);
+const nftMethods = new Set(["isNftApprovedForAll", "setNftApprovalForAll"]);
 export function checkStandaloneWalletManifest(manifest) {
   const chains = manifest?.walletChains; const contracts = manifest?.walletContracts;
   if (chains === undefined && contracts === undefined) return [];
@@ -12,12 +13,19 @@ export function checkStandaloneWalletManifest(manifest) {
     return parsed.flatMap(({ definition }) => {
       const field = `walletContracts.${definition.id}`;
       const wallet = { severity: "warning", ruleId: "manual-review/standalone-wallet", ...definition, field, message: "Review this App's fixed contract, exact signatures, resolver provenance, spender/approval caps and native-value cap. Presale approval also requires the matching host policy. Rendering fixtures do not authorize transactions or prove business behavior." };
+      const review = [wallet];
+      if (definition.erc1155Approval) {
+        review.push({ severity: "warning", ruleId: "manual-review/erc1155-approval",
+          field: `${field}.erc1155Approval`, chainId: definition.chainId, contractId: definition.id,
+          token: definition.erc1155Approval.allowlist[0], operator: definition.address,
+          message: "High risk. This operator may transfer every current and future NFT under this contract, including unlisted items. Review the exact release and proxy implementations separately." });
+      }
       const approval = definition.erc20Approval;
-      if (approval?.allowlist[0] !== "*") return [wallet];
-      return [wallet, { severity: "warning", ruleId: "manual-review/any-erc20-approval",
+      if (approval?.allowlist[0] === "*") review.push({ severity: "warning", ruleId: "manual-review/any-erc20-approval",
         field: `${field}.erc20Approval`, chainId: definition.chainId, address: definition.address,
         allowlist: approval.allowlist, maxApprovalWei: approval.maxApprovalWei,
-        message: "Review the request to approve any ERC-20 token for this fixed spender." }];
+        message: "Review the request to approve any ERC-20 token for this fixed spender." });
+      return review;
     });
   } catch (error) { return [{ severity: "blocking", ruleId: "standalone-wallet/invalid-contracts", message: error.message }]; }
 }
@@ -25,20 +33,40 @@ export function checkStandaloneWalletSource(content, file, manifest) {
   if (!isStandaloneApp(manifest)) return [];
   const source = ts.createSourceFile(file, content, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const issues = []; const hooks = new Set(); const handles = new Set(); let hasWrites = false;
-  const walletWrites = new Set(["writeContract", "simulateContract", "sendTransaction", "approveQuote", "approveErc20"]);
+  const walletWrites = new Set(["writeContract", "simulateContract", "sendTransaction", "approveQuote", "approveErc20", "setNftApprovalForAll"]);
   const add = (ruleId, message, node) => issues.push({ severity: "blocking", ruleId, message, file, line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1 });
   for (const node of source.statements) if (ts.isImportDeclaration(node) && node.moduleSpecifier.text === "@/src/sdk" && node.importClause?.namedBindings && ts.isNamedImports(node.importClause.namedBindings)) for (const item of node.importClause.namedBindings.elements) if ((item.propertyName ?? item.name).text === "useFlapSdk") hooks.add(item.name.text);
-  const approvalIds = new Set((Array.isArray(manifest.walletContracts) ? manifest.walletContracts : [])
-    .filter((entry) => entry?.erc20Approval).map((entry) => entry.id));
+  const contracts = Array.isArray(manifest.walletContracts) ? manifest.walletContracts : [];
+  const approvalIds = new Set(contracts.filter((entry) => entry?.erc20Approval).map((entry) => entry.id));
+  const nftApproval = contracts.find((entry) => entry?.erc1155Approval);
   function visit(node) {
     if (ts.isIdentifier(node) && walletWrites.has(node.text)) hasWrites = true;
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && ts.isAwaitExpression(node.initializer) && ts.isCallExpression(node.initializer.expression) && ts.isPropertyAccessExpression(node.initializer.expression.expression) && node.initializer.expression.expression.name.text === "resolveContract") handles.add(node.name.text);
     if (ts.isCallExpression(node)) {
-      if (ts.isPropertyAccessExpression(node.expression) && erc20Methods.has(node.expression.name.text)) {
+      const method = ts.isPropertyAccessExpression(node.expression) ? node.expression.name.text
+        : ts.isElementAccessExpression(node.expression) && ts.isStringLiteralLike(node.expression.argumentExpression)
+          ? node.expression.argumentExpression.text : undefined;
+      if (nftMethods.has(method) || erc20Methods.has(method)) {
         const arg = node.arguments[0];
-        const id = arg && ts.isObjectLiteralExpression(arg) && arg.properties.find((prop) =>
-          ts.isPropertyAssignment(prop) && prop.name.getText(source).replace(/["']/g, "") === "contractId");
-        if (!approvalIds.size || (id && ts.isPropertyAssignment(id) && ts.isStringLiteralLike(id.initializer) && !approvalIds.has(id.initializer.text))) {
+        const fields = arg && ts.isObjectLiteralExpression(arg) ? arg.properties : [];
+        const name = (prop) => prop.name?.getText(source).replace(/["']/g, "");
+        const literal = (key) => {
+          const prop = fields.find((entry) => ts.isPropertyAssignment(entry) && name(entry) === key);
+          return prop && ts.isStringLiteralLike(prop.initializer) ? prop.initializer.text : undefined;
+        };
+        const id = literal("contractId");
+        if (nftMethods.has(method)) {
+          const write = method === "setNftApprovalForAll";
+          if (write) hasWrites = true;
+          const token = literal("token");
+          if (!nftApproval || (id !== undefined && id !== nftApproval.id)
+            || (token !== undefined && token.toLowerCase() !== nftApproval.erc1155Approval.allowlist?.[0]?.toLowerCase?.())) {
+            add("standalone-wallet/undeclared-erc1155-approval", "Use the fixed market and NFT declared in erc1155Approval.", node);
+          }
+          if (fields.some((field) => field.name && !["contractId", "token", ...(write ? ["approved"] : [])].includes(name(field)))) {
+            add("standalone-wallet/invalid-erc1155-request", "The SDK supplies the operator, transaction and release identity.", node);
+          }
+        } else if (!approvalIds.size || (id !== undefined && !approvalIds.has(id))) {
           add("standalone-wallet/undeclared-erc20-approval", "Declare erc20Approval on the fixed wallet contract used by the SDK.", node);
         }
       }

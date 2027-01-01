@@ -1,5 +1,5 @@
 import { encodeFunctionData, keccak256, parseAbi, prepareEncodeFunctionData } from "viem";
-import { ERC20_APPROVE_SELECTOR, PRESALE_CONTRIBUTE_QUOTE_SELECTOR, parseAppWalletContracts, type ParsedAppWalletPermissions } from "./appWalletPolicy.mjs";
+import { ERC20_APPROVE_SELECTOR, PRESALE_CONTRIBUTE_QUOTE_SELECTOR, SET_APPROVAL_FOR_ALL_SELECTOR, parseAppWalletContracts, type ParsedAppWalletPermissions } from "./appWalletPolicy.mjs";
 import type { Address, ContractWriteRequest, VaultManifest } from "./types";
 import type { FlapDisplayReadSnapshot, FlapWalletRuntime, PresaleQuoteApprovalRequest } from "./flapChainRuntime";
 import type { ResolvedContractHandle } from "./resolvedContractTypes";
@@ -81,6 +81,7 @@ export function createAppWalletContracts(runtime: FlapWalletRuntime, chainId: nu
     const { selector, entry, abiMatches } = checkReviewedContractCall(
       { ...parameters, ...prepared }, write ? policy.writes : policy.reads,
     );
+    requireRule(selector !== SET_APPROVAL_FOR_ALL_SELECTOR, "forbidden-function");
     requireRule(entry, "selector-not-allowed");
     requireRule(abiMatches, "abi-mismatch");
     requireRule(value >= 0n && (value === 0n || entry!.stateMutability === "payable" && policy.definition.maxValueWei && value <= BigInt(policy.definition.maxValueWei)), "value-not-allowed");
@@ -89,7 +90,9 @@ export function createAppWalletContracts(runtime: FlapWalletRuntime, chainId: nu
       const amount = request.args?.[1]; requireRule(typeof amount === "bigint" && amount >= 0n && amount <= BigInt(policy.definition.maxApprovalWei!), "approval-cap-exceeded");
     }
     // The component can change a simulation request, so keep the reviewed ABI private.
-    return { selector, call: { ...request, abi: [structuredClone(entry)], functionName: entry.name } };
+    // Only forward SDK fields. Extra transport fields must not override the reviewed call.
+    const { address, args, account, gasPrice, gas } = request;
+    return { selector, call: { address, args, account, gasPrice, gas, value: request.value, abi: [structuredClone(entry)], functionName: entry.name } };
   }
 
   async function resolvePresaleQuote(record: RecordEntry | undefined, launcher: Address | undefined, amount: unknown) {
@@ -135,6 +138,22 @@ export function createAppWalletContracts(runtime: FlapWalletRuntime, chainId: nu
     };
   }
 
+  function nftApproval(contractId: string, token: Address) {
+    const root = roots.find(({ definition }) => definition.id === contractId);
+    const declared = root?.definition.erc1155Approval?.allowlist[0];
+    requireRule(root && declared, "undeclared-erc1155-approval");
+    requireRule(same(token, declared), "erc1155-token-not-allowed");
+    return {
+      token: declared.toLowerCase() as Address,
+      operator: root.definition.address.toLowerCase() as Address,
+      async checkContracts() {
+        await checkCode(root.definition.address, root);
+        const code = await runtime.getCode(chainId, declared);
+        requireRule(code && code !== "0x", "missing-code");
+      },
+    };
+  }
+
   async function validate(prepared: ReturnType<typeof snapshot>, write: boolean, account?: Address, scope?: DisplayScope) {
     scope?.assertActive();
     requireRule(!scope || !write, "display-read-only");
@@ -162,5 +181,5 @@ export function createAppWalletContracts(runtime: FlapWalletRuntime, chainId: nu
       close() { active = false; scope.codes.clear(); scope.resolvers.clear(); },
     };
   }
-  return { roots, snapshot, validate, resolveContract, snapshotQuoteApproval, validateQuoteApproval, withDisplayReadSnapshot, erc20Approval };
+  return { roots, snapshot, validate, resolveContract, snapshotQuoteApproval, validateQuoteApproval, withDisplayReadSnapshot, erc20Approval, nftApproval };
 }

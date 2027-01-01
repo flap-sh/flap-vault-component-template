@@ -125,7 +125,7 @@ async function main() {
   const runtimeContract = {
     runtimeContractVersion: 1,
     uiFeatures: { copyButton: 1, cardImageMedia: 1 },
-    sdkFeatures: { miniAppSigning: 1, flapWallet: 1, nftAccountWithdrawal: 1, resolvedContracts: 1, strictContractTargets: 1, hostOnlyProvider: 1, ipfsContent: 1, miniAppRouting: 1, resolvedWriteConstraints: 1, presaleApproval: 1, vaultAssembly: 1, appErc20Approval: 1, appErc20Read: 1, binanceTokenDynamicInfo: 1, binanceTokenMarketData: 1 },
+    sdkFeatures: { miniAppSigning: 1, flapWallet: 1, nftAccountWithdrawal: 1, resolvedContracts: 1, strictContractTargets: 1, hostOnlyProvider: 1, ipfsContent: 1, miniAppRouting: 1, resolvedWriteConstraints: 1, presaleApproval: 1, vaultAssembly: 1, appErc20Approval: 1, appErc1155Approval: 1, appErc20Read: 1, binanceTokenDynamicInfo: 1, binanceTokenMarketData: 1 },
     packageName: PACKAGE_NAME,
     packageVersion: packageIdentity.version,
     stableAuthoringAliases: ["@/src/sdk", "@/src/ui"],
@@ -282,6 +282,14 @@ confirmation. Runtime support is declared by \`sdkFeatures.appErc20Approval = 1\
 Workbench reviews wildcard approvals separately and requires release-specific
 operator approval before formal binding. See the
 [Mini App wallet guide](https://github.com/flap-sh/flap-vault-component-template/blob/main/docs/mini-app-wallet.md#erc-20-approval-for-a-fixed-router).
+
+## ERC-1155 operator approval
+
+Standalone v2 Apps use \`sdk.isNftApprovedForAll({ contractId, token })\` and
+\`sdk.setNftApprovalForAll({ contractId, token, approved })\` for one fixed NFT and
+market on BSC. The operator can transfer all current and future tokens in this
+collection. The host must supply a verified \`releaseContext\`. Grants require
+live Workbench approval. Check \`sdkFeatures.appErc1155Approval = 1\`.
 
 ## Host-approved Vault assembly
 

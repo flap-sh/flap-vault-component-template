@@ -166,3 +166,80 @@ test("constraints cannot grant tuple, array, read, admin, or nonpayable value pe
   });
   assert.deepEqual(blocking(checkStandaloneWalletManifest(valid)), []);
 });
+
+test("standalone ERC-1155 approval is a separate one-pair review even alongside ERC-20", () => {
+  const token = "0x3333333333333333333333333333333333333333";
+  const market = { id: "market", chainId: 56, address, erc1155Approval: { allowlist: [token] } };
+  const scoped = { ...app, walletContracts: [market] };
+  const review = checkStandaloneWalletManifest(scoped);
+  assert.deepEqual(review.map(({ ruleId }) => ruleId), ["manual-review/standalone-wallet", "manual-review/erc1155-approval"]);
+  assert.equal(review[1].token, token);
+  assert.equal(review[1].operator, address);
+  assert.equal(review[1].contractId, market.id);
+  const both = checkStandaloneWalletManifest({ ...app, walletContracts: [{
+    ...market, erc20Approval: { allowlist: ["*"], maxApprovalWei: "100" },
+  }] });
+  assert.deepEqual(both.map(({ ruleId }) => ruleId), [...review.map(({ ruleId }) => ruleId), "manual-review/any-erc20-approval"]);
+  for (const policy of [
+    { allowlist: ["*"] }, { allowlist: [address] }, { allowlist: [token, token] },
+    { allowlist: ["0x" + "0".repeat(40)] }, { allowlist: [token], operator: address },
+  ]) {
+    assert.equal(blocking(checkStandaloneWalletManifest({ ...app, walletContracts: [{ ...market, erc1155Approval: policy }] })).length, 1);
+  }
+  for (const walletContracts of [
+    [market, { ...market, address: "0x4444444444444444444444444444444444444444", id: "second" }],
+    [{ ...market, chainId: 97 }],
+    [{ ...market, allow: ["function setApprovalForAll(address,bool)"] }],
+    [{ ...market, resolvedContracts: [{ ...app.walletContracts[0].resolvedContracts[0], erc1155Approval: market.erc1155Approval }] }],
+  ]) assert.equal(blocking(checkStandaloneWalletManifest({ ...app, walletChains: [56, 97], walletContracts })).length, 1);
+  const check = (src, manifest = scoped) => blocking(checkStandaloneWalletSource(src, "Component.tsx", manifest)).map(x => x.ruleId);
+  const source = 'sdk.setNftApprovalForAll({contractId: "market", token, approved: false})';
+  assert.deepEqual(check(source), []);
+  assert.deepEqual(check('sdk.isNftApprovedForAll({contractId: "market", token})'), []);
+  assert.deepEqual(check(source, app), ["standalone-wallet/undeclared-erc1155-approval"]);
+  assert.deepEqual(check(source.replace('"market"', '"other"')), ["standalone-wallet/undeclared-erc1155-approval"]);
+  assert.deepEqual(check(source.replace("token,", `token: "${address}",`)), ["standalone-wallet/undeclared-erc1155-approval"]);
+  assert.deepEqual(check(source.replace("token,", "token, operator,")), ["standalone-wallet/invalid-erc1155-request"]);
+});
+
+test("the complete checker recognizes a fixed NFT and keeps the separate operator review", () => {
+  const folder = `nft-market-check-${process.pid}`;
+  const dir = path.join(process.cwd(), "src/vaults", folder);
+  const skip = process.env.VAULT_CHECK_SKIP_REGISTRATION;
+  process.env.VAULT_CHECK_SKIP_REGISTRATION = "1";
+  const token = "0x3333333333333333333333333333333333333333";
+  const manifest = {
+    ...app, artifactId: `vaultui_${folder}_01ARZ3NDEKTSV4RRFFQ69G5FAV`, name: "NFT market",
+    displayTitle: { en: "NFT market", zh: "份额市场" }, i18n: ["en", "zh", "ko"],
+    walletContracts: [{ id: "market", chainId: 56, address, erc1155Approval: { allowlist: [token] } }],
+  };
+  const source = `"use client";
+    import { useFlapSdk } from "@/src/sdk";
+    export default function Component() {
+      const sdk = useFlapSdk({ chainId: 56 });
+      async function approve() {
+        const target = { contractId: "market", token: "${token}" } as const;
+        if (!(await sdk.isNftApprovedForAll(target))) {
+          const hash = await sdk.setNftApprovalForAll({ ...target, approved: true });
+          await sdk.waitForTx(hash);
+        }
+      }
+      return <main className="min-h-screen w-full p-6"><button onClick={approve}>{sdk.i18n.t("approve")}</button></main>;
+    }`;
+  fs.mkdirSync(dir, { recursive: true });
+  try {
+    fs.writeFileSync(path.join(dir, "Component.tsx"), source);
+    fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify(manifest));
+    fs.writeFileSync(path.join(dir, "VaultABI.ts"), "export const VaultABI = [] as const;");
+    fs.writeFileSync(path.join(dir, "i18n.json"), JSON.stringify({ en: {approve:"Approve"}, zh: {approve:"授权"}, ko: {approve:"승인"} }));
+    const result = runVaultCheck(folder, { silent: true });
+    assert.deepEqual(blocking(result.issues).map(x => x.ruleId), []);
+    assert.equal(result.review.erc1155Approvals.length, 1);
+    assert.equal(result.review.erc1155Approvals[0].operator, address);
+    assert.equal(result.review.erc1155Approvals[0].token, token);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    if (skip === undefined) delete process.env.VAULT_CHECK_SKIP_REGISTRATION;
+    else process.env.VAULT_CHECK_SKIP_REGISTRATION = skip;
+  }
+});

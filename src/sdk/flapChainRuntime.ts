@@ -1,5 +1,7 @@
 import { isAddress, isHex, decodeFunctionData, encodeFunctionData, parseAbi, type TransactionReceipt } from "viem";
 import { createAppWalletContracts } from "./appWalletContracts";
+import { SET_APPROVAL_FOR_ALL_SELECTOR } from "./appWalletPolicy.mjs";
+import { createNftApprovalSdk, type FlapNftApprovalRequest, type FlapNftApprovalTarget, type ReleaseContext } from "./appNftApproval";
 import { erc20Abi } from "./erc20";
 import { createIpfsTextReader } from "./ipfsText";
 import { readFsiJson } from "./fsi";
@@ -41,6 +43,8 @@ export interface FlapChainSdk extends BinanceTokenMarketSdk {
   readErc20Balance(token: Address): Promise<bigint>;
   readErc20Approval(target: FlapErc20ApprovalTarget): Promise<{ allowance: bigint; decimals: number }>;
   approveErc20(request: FlapErc20ApprovalRequest): Promise<Address>;
+  isNftApprovedForAll(target: FlapNftApprovalTarget): Promise<boolean>;
+  setNftApprovalForAll(request: FlapNftApprovalRequest): Promise<Address>;
   sendTransaction(request: FlapSendTransactionRequest): Promise<Address>;
   waitForTx(hash: Address): Promise<FlapTransactionReceipt>;
   getGasPrice(): Promise<bigint>;
@@ -68,12 +72,14 @@ export interface FlapWalletRuntime {
   /** Authorize the reviewed Launcher for this host context and resolve its ERC20 quote token and cap. */
   resolvePresaleApproval?(input: { chainId: number; policyId: string; factory: Address; launcher: Address }): Promise<{ quoteToken: Address; maxApprovalWei: bigint }>;
   getAccount(): FlapWalletAccount;
+  /** Observe intervening wallet changes even if React batches two updates. */
+  watchAccount?(onChange: () => void): () => void;
   connect(): void;
   disconnect(): void;
   switchChain(chainId: number): Promise<void>;
   readContract(chainId: number, request: ContractReadRequest): Promise<unknown>;
   simulateContract(chainId: number, request: ContractWriteRequest & { account: Address }): Promise<unknown>;
-  writeContract(chainId: number, request: ContractWriteRequest & { account: Address }): Promise<Address>;
+  writeContract(chainId: number, request: ContractWriteRequest & { account: Address }, beforeSubmit?: () => void): Promise<Address>;
   sendTransaction(chainId: number, request: FlapSendTransactionRequest & { account: Address }): Promise<Address>;
   waitForTx(chainId: number, hash: Address): Promise<FlapTransactionReceipt>;
   getCode(chainId: number, address: Address): Promise<`0x${string}` | undefined>;
@@ -98,6 +104,8 @@ function assertValue(value?: bigint) {
 }
 export function createFlapChainSdk(runtime: FlapWalletRuntime, input: {
   chainId: number; manifest: VaultManifest; writableChains: readonly number[]; i18n: FlapI18n; notify: FlapNotify;
+  releaseContext?: ReleaseContext;
+  approvalScope?: { active: boolean; revision: number; nftApprovalBusy: boolean };
   readIpfsText?: (cid: string, path?: string) => Promise<string>;
   binanceTokenMarket?: BinanceTokenMarketSdk;
 }): FlapChainSdk {
@@ -124,6 +132,10 @@ export function createFlapChainSdk(runtime: FlapWalletRuntime, input: {
     const account = writeAccount(request.account);
     const prepared = appPolicy?.snapshot(request);
     const snapshot = prepared?.request ?? structuredClone(request);
+    if (!appPolicy && snapshot.abi && (/^setApprovalForAll$/i.test(snapshot.functionName) ||
+      encodeFunctionData({ abi: snapshot.abi, functionName: snapshot.functionName, args: snapshot.args }).startsWith(SET_APPROVAL_FOR_ALL_SELECTOR))) {
+      throw new Error("app-wallet/forbidden-function");
+    }
     assertValue(snapshot.value);
     const fees = await resolveSafeContractWriteFeeOverrides(snapshot, () => runtime.getGasPrice(chainId), chainId);
     const { call, presaleQuoteToken } = appPolicy && prepared
@@ -192,6 +204,10 @@ export function createFlapChainSdk(runtime: FlapWalletRuntime, input: {
   };
   return {
     context: { chainId, manifest }, i18n, notify, wallet,
+    ...createNftApprovalSdk({
+      runtime, chainId, chainName, locale: i18n?.locale ?? "en", manifest: input.manifest,
+      writeAccount, policy: appPolicy?.nftApproval, releaseContext: input.releaseContext, scope: input.approvalScope,
+    }),
     resolveContract: async (id, args) => { if (!appPolicy) throw new Error("Use the Vault SDK's resolveContract for bound targets."); return appPolicy.resolveContract(id, args); },
     readContract: async <T,>(request: ContractReadRequest) => {
       const call = appPolicy ? (await appPolicy.validate(appPolicy.snapshot(request), false)).call : contractRequest(request);
@@ -313,6 +329,7 @@ export function createFlapChainSdk(runtime: FlapWalletRuntime, input: {
       request = structuredClone(request);
       const account = writeAccount(); assertAddress(request.to); assertValue(request.value);
       if (!appPolicy || !request.data || !isHex(request.data, { strict: true }) || request.data.length % 2 !== 0) throw new Error("Raw transactions require declared App contract calldata.");
+      if (request.data.slice(0, 10).toLowerCase() === SET_APPROVAL_FOR_ALL_SELECTOR) throw new Error("app-wallet/forbidden-function");
       const root = appPolicy.roots.find((p) => p.definition.address.toLowerCase() === request.to.toLowerCase());
       if (!root) throw new Error("app-wallet/undeclared-target");
       const decoded = decodeFunctionData({ abi: root.writes, data: request.data });
