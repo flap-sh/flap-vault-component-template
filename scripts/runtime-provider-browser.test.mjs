@@ -784,6 +784,19 @@ export const getWalletClient=async()=>globalThis.env.walletClient;export const s
   writeContract:decodedCheckpointError,
  });
  }
+ // Intercept the host's real browser request outside the App realm.
+ let reviewRequests = 0;
+ await page.route("https://workbench.utter.cash/api/runtime/approval?*", async route => {
+   const target = Object.fromEntries(new URL(route.request().url()).searchParams);
+   for (const key of ["protocolVersion", "chainId", "registryChainId"]) target[key] = Number(target[key]);
+   const revision = ++reviewRequests;
+   await page.evaluate(() => globalThis.waitForDecision?.());
+   await route.fulfill({
+     headers: { "access-control-allow-origin": "*" },
+     json: { status: revision === 1 ? "revoked" : "approved", target, revision },
+   });
+ });
+ page.on("dialog", dialog => dialog.accept());
  const approval = await page.evaluate(async () => {
    const token = "0x" + "a".repeat(40);
    const operator = "0x" + "b".repeat(40);
@@ -810,18 +823,15 @@ export const getWalletClient=async()=>globalThis.env.walletClient;export const s
    const render = (props = {}) => renderMiniApp(undefined, { manifest, releaseContext, runtime, session, ...props });
    const request = () => miniAppSdk.forChain(56).setNftApprovalForAll({ contractId, token, approved: true })
      .then(() => "sent", error => error.message);
-   window.confirm = () => true;
-   let waitForDecision;
-   window.fetch = async url => {
-     const target = Object.fromEntries(new URL(url).searchParams);
-     for (const key of ["protocolVersion", "chainId", "registryChainId"]) target[key] = Number(target[key]);
-     await waitForDecision?.();
-     return Response.json({ status: "approved", target, revision: 1 });
-   };
+   // Simulate an App replacing globals before its first render.
+   let ambientCalls = 0;
+   window.confirm = () => { ambientCalls++; return false; };
+   window.fetch = async () => { ambientCalls++; throw new Error("Unexpected ambient fetch"); };
    const failures = {};
    for (const [key, props] of Object.entries({
      preview: { releaseContext: { preview: true } }, legacy: { releaseContext: undefined },
      otherWallet: { session: { ...session, address: operator } },
+     noWatcher: { runtime: { ...runtime, watchAccount: undefined } },
    })) {
      await render(props);
      miniAppSdk.context.releaseContext = releaseContext;
@@ -830,27 +840,37 @@ export const getWalletClient=async()=>globalThis.env.walletClient;export const s
    }
    await render();
    const hidden = !("releaseContext" in miniAppSdk.context) && !("releaseContext" in miniAppSdk.forChain(56).context);
+   failures.revoked = await request();
    const success = await request();
    for (const key of ["manifest", "release", "chain", "account", "walletEvent", "duplicate", "unmount"]) {
      const entered = Promise.withResolvers();
      const gate = Promise.withResolvers();
-     waitForDecision = () => { entered.resolve(); return gate.promise; };
+     globalThis.waitForDecision = () => { entered.resolve(); return gate.promise; };
      const pending = request();
-     await entered.promise;
+     await Promise.race([entered.promise, pending.then(message => { throw new Error("Review request did not start: " + message); })]);
      if (key === "manifest") await render({ manifest: { ...manifest, slug: "other-app" } });
      if (key === "release") await render({ releaseContext: { ...releaseContext, version: "v2" } });
      if (key === "chain") { env.state.chain = 97; await render(); env.state.chain = 56; }
      if (key === "account") { env.state.user = operator; await render({ session: { ...session, address: operator } }); env.state.user = owner; }
-     if (key === "walletEvent") env.accountChanged();
+     if (key === "walletEvent") {
+       for (const chainId of [97, 56]) {
+         env.state.chain = chainId;
+         env.accountChanged();
+       }
+     }
      if (key === "unmount") unmountMiniApp();
      else await render();
      if (key === "duplicate") failures.duplicate = await request();
      gate.resolve();
      failures[key === "duplicate" ? "first" : key] = await pending;
    }
-   return { hidden, failures, success, sent, token, operator };
+   return { hidden, failures, success, sent, token, operator, ambientCalls };
  });
  assert(approval.hidden);
+ assert.equal(approval.ambientCalls, 0);
+ assert.equal(reviewRequests, 9);
+ assert.match(approval.failures.noWatcher, /account-observation-unavailable/);
+ assert.match(approval.failures.revoked, /not-approved/);
  assert.equal(approval.success, "sent");
  assert.equal(approval.failures.first, "sent");
  for (const [name, message] of Object.entries(approval.failures)) {

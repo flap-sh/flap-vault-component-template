@@ -29,6 +29,13 @@ const APPROVAL_URL = "https://workbench.utter.cash/api/runtime/approval";
 const MAX_BYTES = 8 * 1024;
 const TIMEOUT_MS = 10_000;
 
+// The host imports this module before evaluating any App. Keep the host's
+// transport and confirmation private, even across subsequent App mounts.
+const fetchDecision = typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : undefined;
+const confirmGrant = typeof globalThis.confirm === "function" ? globalThis.confirm.bind(globalThis) : undefined;
+const parseDecision = JSON.parse;
+const DecisionDecoder = globalThis.TextDecoder;
+
 function requireRule(ok: unknown, reason: string): asserts ok {
   if (!ok) throw new Error(`app-wallet/erc1155-${reason}`);
 }
@@ -69,7 +76,7 @@ async function readDecision(response: Response) {
     && response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() === "application/json"
     && Number(response.headers.get("content-length")) <= MAX_BYTES && response.body, "decision-unavailable");
   const reader = response.body.getReader();
-  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const decoder = new DecisionDecoder("utf-8", { fatal: true });
   let bytes = 0;
   let text = "";
   try {
@@ -80,15 +87,16 @@ async function readDecision(response: Response) {
       requireRule(bytes <= MAX_BYTES, "decision-too-large");
       text += decoder.decode(chunk.value, { stream: true });
     }
-    return JSON.parse(text + decoder.decode()) as unknown;
+    return parseDecision(text + decoder.decode()) as unknown;
   } finally {
     reader.releaseLock();
   }
 }
 
 async function checkDecision(target: ApprovalTarget, approved: boolean) {
-  const url = new URL(APPROVAL_URL);
-  for (const [key, value] of Object.entries(target)) url.searchParams.set(key, String(value));
+  requireRule(fetchDecision, "decision-unavailable");
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(target)) query.set(key, String(value));
   const controller = new AbortController();
   const deadline = Date.now() + TIMEOUT_MS;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -96,7 +104,7 @@ async function checkDecision(target: ApprovalTarget, approved: boolean) {
     timer = setTimeout(() => reject(new Error("app-wallet/erc1155-decision-timeout")), TIMEOUT_MS);
   });
   try {
-    const decision = fetch(url, {
+    const decision = fetchDecision(`${APPROVAL_URL}?${query}`, {
       method: "GET", cache: "no-store", redirect: "error", credentials: "omit",
       referrerPolicy: "no-referrer", signal: controller.signal,
     }).then(readDecision);
@@ -121,7 +129,7 @@ function confirmApproval(locale: string, chain: string, { contractId, token, ope
     : locale.startsWith("ko")
       ? "이 마켓은 판매 등록하지 않은 지분을 포함해 이 계약에서 현재 보유하거나 앞으로 받는 모든 NFT를 전송할 수 있습니다. 주문 취소, 앱 삭제 또는 플랫폼 승인 철회 후에도 온체인에서 직접 취소할 때까지 권한이 유지됩니다. 계속하시겠습니까?"
       : "This market can transfer every NFT you hold now or receive later in this contract, including unlisted shares. Cancelling orders, delisting the app or withdrawing platform approval leaves this permission active until you revoke it on-chain. Continue?";
-  requireRule(typeof window !== "undefined" && window.confirm(`${pair}\n\n${message}`) === true, "cancelled");
+  requireRule(confirmGrant?.(`${pair}\n\n${message}`) === true, "cancelled");
 }
 
 export function createNftApprovalSdk({
@@ -173,7 +181,12 @@ export function createNftApprovalSdk({
         requireRule(typeof approved === "boolean", "invalid-request");
         const target = approvalTarget(release, manifest, chainId, pair.contractId, pair);
         let walletChanged = false;
-        stopWatching = runtime.watchAccount?.(() => { walletChanged = true; });
+        // A final account snapshot cannot detect a change away and back while
+        // a request is pending. Subscribe before the first asynchronous step.
+        requireRule(typeof runtime.watchAccount === "function", "account-observation-unavailable");
+        const unsubscribe = runtime.watchAccount(() => { walletChanged = true; });
+        requireRule(typeof unsubscribe === "function", "account-observation-unavailable");
+        stopWatching = unsubscribe;
         const assertActive = () => {
           writeAccount(account);
           requireRule(scope.active && scope.revision === revision && !walletChanged, "context-changed");

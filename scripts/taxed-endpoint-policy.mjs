@@ -41,21 +41,23 @@ export function queryFreeDeclarations(declaredUrls) {
   });
 }
 
-// Check every source file, even one without fetch, because imported modules
-// must not replace the encoder used by a different component's query values.
-export function collectQueryEncoderMutationIssues(sourceFile, ts, isGlobalEncoder, file) {
+// Imported modules can replace the globals used by other components or the SDK,
+// even if the module itself never makes a request.
+export function collectQueryGlobalMutationIssues(sourceFile, ts, isGlobal, file) {
   const issues = [];
   const reported = new Set();
   const assigned = (target) => {
     target = unwrap(target, ts);
     if (!target) return;
     if (ts.isIdentifier(target)) {
-      if (target.text === "encodeURIComponent" && isGlobalEncoder(target) && !reported.has(target)) {
+      if ((target.text === "fetch" || target.text === "encodeURIComponent") && isGlobal(target) && !reported.has(target)) {
         reported.add(target);
         issues.push({
           severity: "blocking",
           ruleId: "forbidden-api/browser-global-escape",
-          message: "Artifact source must not modify the global encodeURIComponent; query interpolation depends on the unmodified global encoder.",
+          message: target.text === "fetch"
+            ? "Artifact source must not modify the global fetch function used by the host and SDK."
+            : "Artifact source must not modify the global encodeURIComponent; query interpolation depends on the unmodified global encoder.",
           file,
           line: sourceFile.getLineAndCharacterOfPosition(target.getStart(sourceFile)).line + 1,
         });
@@ -85,6 +87,9 @@ export function collectQueryEncoderMutationIssues(sourceFile, ts, isGlobalEncode
   visit(sourceFile);
   return issues;
 }
+
+// Workbench also consumes this policy under its original export name.
+export { collectQueryGlobalMutationIssues as collectQueryEncoderMutationIssues };
 
 // The complete host and path must be literal. Only query values may vary.
 export function dynamicTaxedQueryPrefix(target, ts, declaredUrls, isDeclaredUrl) {

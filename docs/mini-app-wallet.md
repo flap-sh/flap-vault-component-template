@@ -202,6 +202,12 @@ This feature requires a standalone v2 Mini App, BSC mainnet (56), a Runtime
 with `sdkFeatures.appErc1155Approval = 1`, and a host that passes the verified
 Portal release to the Runtime. Stable 0.1.56 does not support this feature.
 
+Hosts must import the Runtime before evaluating any App modules. It captures
+the host's review transport and confirmation dialog at import time. Custom
+wallet runtimes must supply `watchAccount` with a working unsubscribe function
+for both grants and revocations. Report each account or network change, even
+when the wallet immediately switches back. Reads work without this subscription.
+
 Declare one fixed market proxy and one NFT proxy for the entire package.
 Replace the address placeholders with the audited proxies and keep the existing
 market methods. The Runtime derives the operator from the market entry.

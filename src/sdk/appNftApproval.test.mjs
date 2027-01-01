@@ -4,7 +4,22 @@ import { buildSync } from "esbuild";
 import { encodeFunctionData, parseAbi } from "viem";
 
 const bundled = buildSync({ entryPoints: ["src/sdk/flapChainRuntime.ts"], bundle: true, platform: "node", format: "esm", write: false });
-const { createFlapChainSdk } = await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString("base64")}`);
+// The host imports the Runtime before evaluating any App code. Install its
+// test transport before import, then restore the real globals for other tests.
+const host = { fetch() { throw new Error("No review fixture"); }, confirm() { return false; } };
+async function loadRuntime() {
+  const { fetch, confirm } = globalThis;
+  try {
+    globalThis.fetch = (...args) => host.fetch(...args);
+    globalThis.confirm = message => host.confirm(message);
+    return await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString("base64")}#nft-approval`);
+  } finally {
+    globalThis.fetch = fetch;
+    if (confirm === undefined) delete globalThis.confirm;
+    else globalThis.confirm = confirm;
+  }
+}
+const { createFlapChainSdk } = await loadRuntime();
 const token = "0x" + "a".repeat(40);
 const operator = "0x" + "b".repeat(40);
 const owner = "0x" + "c".repeat(40);
@@ -39,6 +54,10 @@ function fixture(t, overrides = {}) {
   const runtime = {
     chains: [{ id: 56, name: "BNB" }, { id: 97, name: "Testnet" }],
     getAccount: () => account,
+    watchAccount(onChange) {
+      state.onChange = onChange;
+      return () => { delete state.onChange; };
+    },
     getCode: async (_, address) => { calls.push(["code", address]); return "0x6000"; },
     readContract: async (_, call) => { calls.push(["read", call]); return call.functionName === "pool" ? token : state.approved; },
     simulateContract: async (_, call) => { calls.push(["simulate", call]); },
@@ -46,10 +65,10 @@ function fixture(t, overrides = {}) {
     sendTransaction: async (_, call) => { calls.push(["send", call]); return hash; },
     waitForTx: async (_, hash) => ({ hash, status: "success" }),
   };
-  const oldWindow = globalThis.window;
-  globalThis.window = { confirm(message) { calls.push(["confirm", message]); return state.confirm; } };
-  t.after(() => { if (oldWindow === undefined) delete globalThis.window; else globalThis.window = oldWindow; });
-  t.mock.method(globalThis, "fetch", async (url, init) => { calls.push(["fetch", url, init]); return state.response(); });
+  t.mock.method(host, "confirm", message => { calls.push(["confirm", message]); return state.confirm; });
+  t.mock.method(host, "fetch", async (url, init) => { calls.push(["fetch", new URL(url), init]); return state.response(); });
+  // An unexpected fallback to the ambient network must never send a real request.
+  t.mock.method(globalThis, "fetch", async () => { throw new Error("Unexpected ambient fetch"); });
   const input = {
     manifest, releaseContext: structuredClone(release), chainId: 56, writableChains: [56],
     i18n: { locale: "en", t() { throw new Error("Never use App text for approvals."); } }, notify: {}, ...overrides,
@@ -71,6 +90,47 @@ test("NFT state reads need only a declared fixed pair, even in preview", async t
   assert.deepEqual(call.args, [owner, operator]);
   for (const bad of [{ ...target, operator }, grant, { ...target, token: owner }]) await assert.rejects(f.sdk.isNftApprovedForAll(bad));
   await assert.rejects(f.sdk.setNftApprovalForAll(revoke));
+  assert.deepEqual(f.sent(), []);
+});
+
+test("replacing fetch after host import cannot turn a revoked review into a grant", async t => {
+  const f = fixture(t);
+  f.state.response = () => Response.json({ ...decision, status: "revoked" });
+  globalThis.fetch.mock.mockImplementation(async () => Response.json(decision));
+  await assert.rejects(f.create().setNftApprovalForAll(grant), /not-approved/);
+  assert.equal(globalThis.fetch.mock.callCount(), 0);
+  assert.equal(f.calls.filter(([method]) => method === "fetch").length, 1);
+  assert.deepEqual(f.sent(), []);
+});
+
+test("both directions require a working watcher before any prompt, simulation or lookup", async t => {
+  const f = fixture(t);
+  const watchAccount = f.runtime.watchAccount;
+  for (const watcher of [undefined, () => undefined, () => { throw new Error("watch failed"); }]) {
+    f.runtime.watchAccount = watcher;
+    for (const request of [grant, revoke]) {
+      f.state.approved = !request.approved;
+      await assert.rejects(f.sdk.setNftApprovalForAll(request), /observation-unavailable|watch failed/);
+    }
+  }
+  assert.deepEqual(f.calls, []);
+  assert.equal(await f.sdk.isNftApprovedForAll(target), true);
+  f.runtime.watchAccount = watchAccount;
+  assert.equal(await f.sdk.setNftApprovalForAll(revoke), hash);
+  assert.equal(f.state.onChange, undefined);
+});
+
+test("an intervening chain switch invalidates the decision even after returning to chain 56", async t => {
+  const f = fixture(t);
+  f.state.response = () => {
+    for (const chainId of [97, 56]) {
+      f.account.chainId = chainId;
+      f.state.onChange();
+    }
+    return Response.json(decision);
+  };
+  await assert.rejects(f.sdk.setNftApprovalForAll(grant), /context-changed/);
+  assert.equal(f.state.onChange, undefined);
   assert.deepEqual(f.sent(), []);
 });
 

@@ -72,7 +72,7 @@ export interface FlapWalletRuntime {
   /** Authorize the reviewed Launcher for this host context and resolve its ERC20 quote token and cap. */
   resolvePresaleApproval?(input: { chainId: number; policyId: string; factory: Address; launcher: Address }): Promise<{ quoteToken: Address; maxApprovalWei: bigint }>;
   getAccount(): FlapWalletAccount;
-  /** Observe intervening wallet changes even if React batches two updates. */
+  /** Required for ERC-1155 writes. Report intervening wallet changes even if React batches updates. */
   watchAccount?(onChange: () => void): () => void;
   connect(): void;
   disconnect(): void;

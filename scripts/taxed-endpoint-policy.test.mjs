@@ -139,6 +139,48 @@ test("query interpolation cannot change hosts, paths, keys or inject raw query s
   ]) assert(network(check(source, [ENDPOINT, "https://taxed.fun", "https://not-taxed.fun", "https://gc.taxed.fun.evil.test"])).length > 0, source);
 });
 
+test("artifact source cannot replace global fetch, even without a fetch call or declared endpoint", (t) => {
+  const check = fixture(t);
+  for (const mutation of [
+    'fetch = async () => new Response();',
+    'fetch &&= replacement;',
+    '(fetch as typeof fetch)! = replacement;',
+    '({ fetch } = source);',
+    '({ request: [fetch = replacement] } = source);',
+    '[...fetch] = requests;',
+    'for (fetch of requests) {}',
+    'for (fetch in requests) {}',
+    'fetch++;',
+    'try {} catch (fetch) {} fetch = replacement;',
+    'function run(arg = (fetch = replacement)) { var fetch; }',
+  ]) {
+    const result = check(mutation, null);
+    const issues = network(result).filter((item) => item.ruleId === "forbidden-api/browser-global-escape");
+    assert.equal(issues.length, 1, mutation);
+    assert.match(issues[0].message, /global fetch/);
+    assert(issues[0].file.endsWith("Component.tsx"));
+  }
+  for (const declaration of ['declare let fetch: unknown;', 'import type { ReactNode as fetch } from "react";']) {
+    const abi = declaration + '\nfetch = replacement;\nexport const vaultAbi = [] as const;';
+    assert(network(check(dynamicFetch(), ENDPOINT, abi)).some((item) =>
+      item.ruleId === "forbidden-api/browser-global-escape" && item.file.endsWith("VaultABI.ts") && item.line === 2), declaration);
+  }
+});
+
+test("local fetch assignments and property writes leave a declared static global fetch eligible for review", (t) => {
+  const check = fixture(t);
+  const result = check(`
+    function local(fetch: unknown) { fetch = replacement; }
+    function hoisted() { fetch = replacement; var fetch; }
+    { let fetch; ({ fetch } = source); }
+    try {} catch (fetch) { fetch = replacement; }
+    client.fetch = replacement;
+    void fetch("https://other.test/static");
+  `, "https://other.test");
+  assert.deepEqual(network(result), []);
+  assert(result.review.externalEndpoints.some((item) => item.source === "fetch" && item.url === "https://other.test/static"));
+});
+
 test("query encoders cannot be replaced globally, including from another source module", (t) => {
   const check = fixture(t);
   for (const mutation of [

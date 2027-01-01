@@ -3,7 +3,7 @@ import { checkResolvedContractDeclarations, checkResolvedContractSource, collect
 import { dynamicFsiQueryPrefix, collectFsiReadIssues, fsiFetchSafetyIssue, isFsiFetchTarget } from "./fsi-endpoint-policy.mjs";
 import { binanceFetchSafetyIssue, collectBinanceReadIssues, dynamicBinanceQueryPrefix, isBinanceFetchTarget } from "./binance-endpoint-policy.mjs";
 import { collectDeclaredFetchUrls, isDeclaredUrl, normalizeManifestEndpoints, parseUrl } from "./endpoint-declarations.mjs";
-import { dynamicTaxedQueryPrefix, taxedFetchSafetyIssue, isTaxedFetchTarget, queryFreeDeclarations, collectQueryEncoderMutationIssues } from "./taxed-endpoint-policy.mjs";
+import { dynamicTaxedQueryPrefix, taxedFetchSafetyIssue, isTaxedFetchTarget, queryFreeDeclarations, collectQueryGlobalMutationIssues } from "./taxed-endpoint-policy.mjs";
 import { collectIpfsContentIssues } from "./ipfs-content-policy.mjs";
 import { collectMiniAppRoutingIssues } from "./mini-app-routing-policy.mjs";
 import { collectCardImageMediaUsage } from "./card-image-media-policy.mjs";
@@ -1169,8 +1169,9 @@ function collectLexicalBindings(sourceFile) {
   function nearestScope(node, variableFlags = null) {
     let current = node.parent;
     if (variableFlags !== null && !(variableFlags & ts.NodeFlags.BlockScoped)) {
-      while (current && !ts.isFunctionLike(current) && !ts.isClassStaticBlockDeclaration(current) && !ts.isSourceFile(current)) current = current.parent;
-      return current ?? sourceFile;
+      while (current && !ts.isFunctionLike(current) && !ts.isClassStaticBlockDeclaration(current) && !ts.isModuleBlock(current) && !ts.isSourceFile(current)) current = current.parent;
+      // Body-scoped var declarations are invisible to parameter initializers.
+      return current?.body ?? current ?? sourceFile;
     }
     while (
       current &&
@@ -1190,11 +1191,11 @@ function collectLexicalBindings(sourceFile) {
   }
 
   const visit = (node) => {
-    // Ambient declarations are erased and never create runtime bindings.
-    if (node.flags & ts.NodeFlags.Ambient) return;
-    if (ts.isVariableDeclaration(node)) {
-      const declarationList = ts.isVariableDeclarationList(node.parent) ? node.parent : null;
-      const flags = declarationList?.flags ?? ts.NodeFlags.None;
+    // Erased declarations and type imports never create runtime bindings.
+    if ((node.flags & ts.NodeFlags.Ambient) || ts.isTypeOnlyImportDeclaration(node)) return;
+    // Catch bindings are scoped to their catch clause and handled below.
+    if (ts.isVariableDeclaration(node) && ts.isVariableDeclarationList(node.parent)) {
+      const flags = node.parent.flags;
       const scope = nearestScope(node, flags);
       const names = bindingNames(node.name);
       for (const name of names) {
@@ -4149,8 +4150,8 @@ function checkCode(vaultDir, manifest, i18n, manifestLocales) {
     issues.push(...collectBinanceReadIssues(querySourceFile, ts, manifest.endpoints, rel, {
       resolvePropertyKey: (expression) => resolveLexicalStaticString(expression, querySourceFile, queryBindings),
     }));
-    issues.push(...collectQueryEncoderMutationIssues(querySourceFile, ts,
-      (encoder) => !hasVisibleLexicalBinding(encoder, querySourceFile, queryBindings), rel));
+    issues.push(...collectQueryGlobalMutationIssues(querySourceFile, ts,
+      (identifier) => !hasVisibleLexicalBinding(identifier, querySourceFile, queryBindings), rel));
     const directFetchUsages = collectDirectFetchUsages(content, rel, declaredFetchUrls, manifest.endpoints);
     const allowedDirectFetchTargetRanges = directFetchUsages.filter((usage) => usage.allowed && usage.targetRange).map((usage) => usage.targetRange);
     const externalLinkUsages = collectExternalLinkUsages(scanContent, rel);
