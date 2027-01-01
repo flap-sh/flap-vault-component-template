@@ -167,6 +167,40 @@ test("artifact source cannot replace global fetch, even without a fetch call or 
   }
 });
 
+test("artifact modules cannot change the globals and prototypes used to read review responses", (t) => {
+  const check = fixture(t);
+  for (const mutation of [
+    'TextDecoder.prototype.decode = replacement;',
+    'TextDecoder = replacement;',
+    'Promise.race = replacement;',
+    'Promise.prototype.then = replacement;',
+    '((TextDecoder as any)["proto" + "type"]!).decode ||= replacement;',
+    'const Decoder = TextDecoder; const proto = Decoder.prototype; proto.decode = replacement;',
+    'delete ReadableStream.prototype.getReader;',
+    '({ read: ReadableStreamDefaultReader.prototype.read } = source);',
+    'Object.defineProperty(Response.prototype, "body", descriptor);',
+    'Object.assign(Headers.prototype, methods);',
+    'Reflect.set(TextDecoder.prototype, "decode", replacement);',
+    'const key = "define" + "Property"; Object[key](TextDecoder.prototype, "decode", descriptor);',
+  ]) {
+    const abi = mutation + "\nexport const vaultAbi = [] as const;";
+    const blocked = network(check("", null, abi)).filter((issue) =>
+      issue.ruleId === "forbidden-api/browser-global-escape" && issue.file.endsWith("VaultABI.ts"));
+    assert.equal(blocked.length, 1, mutation);
+    assert.equal(blocked[0].line, 1);
+  }
+  assert.deepEqual(network(check(`
+    const decode = TextDecoder.prototype.decode;
+    const decoder = new TextDecoder();
+    decoder.decode = decode;
+    Object.getOwnPropertyDescriptor(Response.prototype, "body");
+    function local(TextDecoder: any, Headers: any) {
+      TextDecoder.prototype.decode = replacement;
+      Object.assign(Headers.prototype, methods);
+    }
+  `, null)), []);
+});
+
 test("local fetch assignments and property writes leave a declared static global fetch eligible for review", (t) => {
   const check = fixture(t);
   const result = check(`

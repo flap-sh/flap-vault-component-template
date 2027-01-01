@@ -4147,11 +4147,16 @@ function checkCode(vaultDir, manifest, i18n, manifestLocales) {
     };
     const queryBindings = collectLexicalBindings(querySourceFile);
     issues.push(...collectFsiReadIssues(querySourceFile, ts, manifest.endpoints, rel));
-    issues.push(...collectBinanceReadIssues(querySourceFile, ts, manifest.endpoints, rel, {
-      resolvePropertyKey: (expression) => resolveLexicalStaticString(expression, querySourceFile, queryBindings),
-    }));
+    const resolvePropertyKey = (expression) => resolveLexicalStaticString(expression, querySourceFile, queryBindings);
+    issues.push(...collectBinanceReadIssues(querySourceFile, ts, manifest.endpoints, rel, { resolvePropertyKey }));
     issues.push(...collectQueryGlobalMutationIssues(querySourceFile, ts,
-      (identifier) => !hasVisibleLexicalBinding(identifier, querySourceFile, queryBindings), rel));
+      (identifier) => !hasVisibleLexicalBinding(identifier, querySourceFile, queryBindings), rel, {
+        resolvePropertyKey,
+        resolveAlias(identifier) {
+          const binding = resolveVisibleLexicalBinding(identifier, querySourceFile, queryBindings);
+          return binding?.isConst ? binding.initializer : null;
+        },
+      }));
     const directFetchUsages = collectDirectFetchUsages(content, rel, declaredFetchUrls, manifest.endpoints);
     const allowedDirectFetchTargetRanges = directFetchUsages.filter((usage) => usage.allowed && usage.targetRange).map((usage) => usage.targetRange);
     const externalLinkUsages = collectExternalLinkUsages(scanContent, rel);

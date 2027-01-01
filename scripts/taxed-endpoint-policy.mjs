@@ -41,27 +41,46 @@ export function queryFreeDeclarations(declaredUrls) {
   });
 }
 
+const protectedGlobals = new Set([
+  "fetch", "encodeURIComponent", "Promise", "TextDecoder", "Response", "Headers", "ReadableStream", "ReadableStreamDefaultReader",
+]);
+const mutationMethods = new Set([
+  "assign", "defineProperty", "defineProperties", "deleteProperty", "set", "setPrototypeOf",
+]);
+
 // Imported modules can replace the globals used by other components or the SDK,
 // even if the module itself never makes a request.
-export function collectQueryGlobalMutationIssues(sourceFile, ts, isGlobal, file) {
+export function collectQueryGlobalMutationIssues(sourceFile, ts, isGlobal, file, { resolveAlias, resolvePropertyKey } = {}) {
   const issues = [];
   const reported = new Set();
+  const isMember = (node) => ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node);
+  const checkMutation = (target, mutateObject = false) => {
+    // Reassigning a local binding does not change the object it used to point to.
+    // Follow const aliases only for member writes and in-place mutations.
+    let root = target;
+    const seen = new Set();
+    while (root && !(ts.isIdentifier(root) && isGlobal(root))) {
+      if (seen.has(root)) return;
+      seen.add(root);
+      if (isMember(root)) root = unwrap(root.expression, ts);
+      else if (ts.isIdentifier(root) && (mutateObject || root !== target)) root = unwrap(resolveAlias?.(root), ts);
+      else return;
+    }
+    if (!protectedGlobals.has(root?.text) || reported.has(target)) return;
+    reported.add(target);
+    issues.push({
+      severity: "blocking",
+      ruleId: "forbidden-api/browser-global-escape",
+      message: `Artifact source must not modify the global ${root.text} or its prototype used by the host and SDK.`,
+      file,
+      line: sourceFile.getLineAndCharacterOfPosition(target.getStart(sourceFile)).line + 1,
+    });
+  };
   const assigned = (target) => {
     target = unwrap(target, ts);
     if (!target) return;
-    if (ts.isIdentifier(target)) {
-      if ((target.text === "fetch" || target.text === "encodeURIComponent") && isGlobal(target) && !reported.has(target)) {
-        reported.add(target);
-        issues.push({
-          severity: "blocking",
-          ruleId: "forbidden-api/browser-global-escape",
-          message: target.text === "fetch"
-            ? "Artifact source must not modify the global fetch function used by the host and SDK."
-            : "Artifact source must not modify the global encodeURIComponent; query interpolation depends on the unmodified global encoder.",
-          file,
-          line: sourceFile.getLineAndCharacterOfPosition(target.getStart(sourceFile)).line + 1,
-        });
-      }
+    if (ts.isIdentifier(target) || isMember(target)) {
+      checkMutation(target);
     } else if (ts.isObjectLiteralExpression(target)) {
       for (const property of target.properties) {
         if (ts.isShorthandPropertyAssignment(property)) assigned(property.name);
@@ -81,6 +100,18 @@ export function collectQueryGlobalMutationIssues(sourceFile, ts, isGlobal, file)
       assigned(node.operand);
     } else if ((ts.isForInStatement(node) || ts.isForOfStatement(node)) && !ts.isVariableDeclarationList(node.initializer)) {
       assigned(node.initializer);
+    } else if (ts.isDeleteExpression(node)) {
+      assigned(node.expression);
+    } else if (ts.isCallExpression(node) && node.arguments.length) {
+      const callee = unwrap(node.expression, ts);
+      if (isMember(callee)) {
+        const receiver = unwrap(callee.expression, ts);
+        if (ts.isIdentifier(receiver) && (receiver.text === "Object" || receiver.text === "Reflect") && isGlobal(receiver)) {
+          const key = unwrap(callee.argumentExpression, ts);
+          const method = callee.name?.text ?? (key && ts.isStringLiteralLike(key) ? key.text : resolvePropertyKey?.(key));
+          if (mutationMethods.has(method)) checkMutation(unwrap(node.arguments[0], ts), true);
+        }
+      }
     }
     ts.forEachChild(node, visit);
   };

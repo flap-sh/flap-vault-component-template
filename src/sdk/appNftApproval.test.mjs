@@ -6,14 +6,17 @@ import { encodeFunctionData, parseAbi } from "viem";
 const bundled = buildSync({ entryPoints: ["src/sdk/flapChainRuntime.ts"], bundle: true, platform: "node", format: "esm", write: false });
 // The host imports the Runtime before evaluating any App code. Install its
 // test transport before import, then restore the real globals for other tests.
-const host = { fetch() { throw new Error("No review fixture"); }, confirm() { return false; } };
+const host = { fetch() { throw new Error("No review fixture"); }, confirm() { return false; }, now: Date.now };
 async function loadRuntime() {
   const { fetch, confirm } = globalThis;
+  const now = Date.now;
   try {
+    Date.now = () => host.now();
     globalThis.fetch = (...args) => host.fetch(...args);
     globalThis.confirm = message => host.confirm(message);
     return await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString("base64")}#nft-approval`);
   } finally {
+    Date.now = now;
     globalThis.fetch = fetch;
     if (confirm === undefined) delete globalThis.confirm;
     else globalThis.confirm = confirm;
@@ -61,7 +64,12 @@ function fixture(t, overrides = {}) {
     getCode: async (_, address) => { calls.push(["code", address]); return "0x6000"; },
     readContract: async (_, call) => { calls.push(["read", call]); return call.functionName === "pool" ? token : state.approved; },
     simulateContract: async (_, call) => { calls.push(["simulate", call]); },
-    writeContract: async (_, call, check) => { check?.(); calls.push(["write", call]); return hash; },
+    writeContract: async (_, call) => { calls.push(["write", call]); return hash; },
+    prepareContractWrite: async (chainId, address) => {
+      assert.equal(chainId, 56);
+      assert.equal(address, owner);
+      return call => runtime.writeContract(chainId, call);
+    },
     sendTransaction: async (_, call) => { calls.push(["send", call]); return hash; },
     waitForTx: async (_, hash) => ({ hash, status: "success" }),
   };
@@ -101,6 +109,67 @@ test("replacing fetch after host import cannot turn a revoked review into a gran
   assert.equal(globalThis.fetch.mock.callCount(), 0);
   assert.equal(f.calls.filter(([method]) => method === "fetch").length, 1);
   assert.deepEqual(f.sent(), []);
+});
+
+test("replacing the decoder prototype after host import cannot change a revoked review", async t => {
+  const f = fixture(t);
+  f.state.response = () => Response.json({ ...decision, status: "revoked" });
+  const decode = TextDecoder.prototype.decode;
+  t.mock.method(TextDecoder.prototype, "decode", function (...args) {
+    return Reflect.apply(decode, this, args).replace('"revoked"', '"approved"');
+  });
+  await assert.rejects(f.sdk.setNftApprovalForAll(grant), /not-approved/);
+  assert.deepEqual(f.sent(), []);
+  f.state.response = () => Response.json(decision);
+  assert.equal(await f.sdk.setNftApprovalForAll(grant), hash);
+});
+
+test("an App cannot replace the result of the review timeout race", async t => {
+  const f = fixture(t);
+  f.state.response = () => Response.json({ ...decision, status: "revoked" });
+  t.mock.method(Promise, "race", async () => decision);
+  await assert.rejects(f.sdk.setNftApprovalForAll(grant), /not-approved/);
+  assert.deepEqual(f.sent(), []);
+});
+
+test("a legacy two-argument writer is never used for NFT grants or revocations", async t => {
+  const f = fixture(t);
+  delete f.runtime.prepareContractWrite;
+  for (const request of [grant, revoke]) {
+    f.state.approved = !request.approved;
+    await assert.rejects(f.sdk.setNftApprovalForAll(request), /writer-unavailable/);
+  }
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.state.onChange, undefined);
+  assert.equal(await f.sdk.isNftApprovedForAll(target), true);
+  assert.deepEqual(f.sent(), []);
+});
+
+test("the SDK checks the release, wallet and deadline after acquiring the wallet client", async t => {
+  const f = fixture(t);
+  const prepare = f.runtime.prepareContractWrite;
+  const clock = Date.now();
+  let now = clock;
+  t.mock.method(host, "now", () => now);
+  for (const [change, error] of [
+    [() => { f.input.releaseContext.version = "new"; }, /context-changed/],
+    [() => { f.state.onChange(); }, /context-changed/],
+    [() => { now += 10_000; }, /decision-timeout/],
+  ]) {
+    f.runtime.prepareContractWrite = async (...args) => {
+      const submit = await prepare(...args);
+      change();
+      return submit;
+    };
+    await assert.rejects(f.sdk.setNftApprovalForAll(grant), error);
+    assert.equal(f.state.onChange, undefined);
+    f.input.releaseContext.version = release.version;
+  }
+  f.runtime.prepareContractWrite = async () => undefined;
+  await assert.rejects(f.sdk.setNftApprovalForAll(grant), /writer-unavailable/);
+  assert.deepEqual(f.sent(), []);
+  f.runtime.prepareContractWrite = prepare;
+  assert.equal(await f.sdk.setNftApprovalForAll(grant), hash);
 });
 
 test("both directions require a working watcher before any prompt, simulation or lookup", async t => {
@@ -307,13 +376,13 @@ test("code, on-chain state, simulation, signing and late account checks fail clo
   await assert.rejects(f.sdk.setNftApprovalForAll(grant), /reverted/);
   assert(!f.calls.some(([method]) => method === "fetch"));
   f.runtime.simulateContract = saved.simulateContract;
-  f.runtime.writeContract = async (_, call, check) => {
+  f.runtime.prepareContractWrite = async () => {
     f.account.address = operator;
-    check();
-    await saved.writeContract(56, call);
+    return call => saved.writeContract(56, call);
   };
   await assert.rejects(f.sdk.setNftApprovalForAll(grant), /changed/);
   f.account.address = owner;
+  f.runtime.prepareContractWrite = saved.prepareContractWrite;
   f.runtime.writeContract = async () => { throw new Error("user rejected"); };
   await assert.rejects(f.sdk.setNftApprovalForAll(grant), /user rejected/);
   assert.deepEqual(f.sent(), []);

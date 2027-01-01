@@ -34,7 +34,19 @@ const TIMEOUT_MS = 10_000;
 const fetchDecision = typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : undefined;
 const confirmGrant = typeof globalThis.confirm === "function" ? globalThis.confirm.bind(globalThis) : undefined;
 const parseDecision = JSON.parse;
+const now = Date.now;
+// Retain the actual methods, too. Fetch responses and newly constructed
+// decoders still share their prototypes with the App.
+const apply = Reflect.apply;
+const DecisionPromise = Promise;
+const then = DecisionPromise.prototype.then;
 const DecisionDecoder = globalThis.TextDecoder;
+const decode = DecisionDecoder?.prototype.decode;
+const getBody = globalThis.Response && Object.getOwnPropertyDescriptor(Response.prototype, "body")?.get;
+const getReader = globalThis.ReadableStream?.prototype.getReader;
+const readChunk = globalThis.ReadableStreamDefaultReader?.prototype.read;
+const releaseLock = globalThis.ReadableStreamDefaultReader?.prototype.releaseLock;
+const canReadStream = [getReader, readChunk, releaseLock, decode].every(method => typeof method === "function");
 
 function requireRule(ok: unknown, reason: string): asserts ok {
   if (!ok) throw new Error(`app-wallet/erc1155-${reason}`);
@@ -72,24 +84,27 @@ function matchesTarget(value: unknown, target: ApprovalTarget) {
 }
 
 async function readDecision(response: Response) {
-  requireRule(response.status === 200 && !response.redirected
+  requireRule(getBody && canReadStream
+    && response.status === 200 && !response.redirected
     && response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() === "application/json"
-    && Number(response.headers.get("content-length")) <= MAX_BYTES && response.body, "decision-unavailable");
-  const reader = response.body.getReader();
+    && Number(response.headers.get("content-length")) <= MAX_BYTES, "decision-unavailable");
+  const body = apply(getBody, response, []) as Response["body"];
+  requireRule(body, "decision-unavailable");
   const decoder = new DecisionDecoder("utf-8", { fatal: true });
+  const reader = apply(getReader, body, []);
   let bytes = 0;
   let text = "";
   try {
     for (;;) {
-      const chunk = await reader.read();
+      const chunk = await apply(readChunk, reader, []);
       if (chunk.done) break;
       bytes += chunk.value.byteLength;
       requireRule(bytes <= MAX_BYTES, "decision-too-large");
-      text += decoder.decode(chunk.value, { stream: true });
+      text += apply(decode, decoder, [chunk.value, { stream: true }]);
     }
-    return parseDecision(text + decoder.decode()) as unknown;
+    return parseDecision(text + apply(decode, decoder, [])) as unknown;
   } finally {
-    reader.releaseLock();
+    apply(releaseLock, reader, []);
   }
 }
 
@@ -98,18 +113,22 @@ async function checkDecision(target: ApprovalTarget, approved: boolean) {
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(target)) query.set(key, String(value));
   const controller = new AbortController();
-  const deadline = Date.now() + TIMEOUT_MS;
+  const deadline = now() + TIMEOUT_MS;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error("app-wallet/erc1155-decision-timeout")), TIMEOUT_MS);
-  });
-  try {
-    const decision = fetchDecision(`${APPROVAL_URL}?${query}`, {
+  const load = async () => {
+    const response = await fetchDecision(`${APPROVAL_URL}?${query}`, {
       method: "GET", cache: "no-store", redirect: "error", credentials: "omit",
       referrerPolicy: "no-referrer", signal: controller.signal,
-    }).then(readDecision);
-    const result = await Promise.race([decision, timeout]);
-    requireRule(Date.now() < deadline && exactKeys(result, ["status", "revision", "target"])
+    });
+    return await readDecision(response);
+  };
+  try {
+    // Do not let a later replacement of Promise.race or .then supply a decision.
+    const result = await new DecisionPromise<unknown>((resolve, reject) => {
+      timer = setTimeout(() => reject(new Error("app-wallet/erc1155-decision-timeout")), TIMEOUT_MS);
+      apply(then, load(), [resolve, reject]);
+    });
+    requireRule(now() < deadline && exactKeys(result, ["status", "revision", "target"])
       && typeof result.revision === "number" && Number.isSafeInteger(result.revision) && result.revision > 0
       && matchesTarget(result.target, target)
       && (result.status === "approved" || (!approved && (result.status === "revoked" || result.status === "expired"))),
@@ -184,6 +203,7 @@ export function createNftApprovalSdk({
         // A final account snapshot cannot detect a change away and back while
         // a request is pending. Subscribe before the first asynchronous step.
         requireRule(typeof runtime.watchAccount === "function", "account-observation-unavailable");
+        requireRule(typeof runtime.prepareContractWrite === "function", "writer-unavailable");
         const unsubscribe = runtime.watchAccount(() => { walletChanged = true; });
         requireRule(typeof unsubscribe === "function", "account-observation-unavailable");
         stopWatching = unsubscribe;
@@ -207,13 +227,14 @@ export function createNftApprovalSdk({
         await runtime.simulateContract(chainId, call());
         assertActive();
         const deadline = await checkDecision(target, approved);
-        // getWalletClient is asynchronous. Check again at the actual wallet boundary.
-        const beforeSubmit = () => {
-          assertActive();
-          requireRule(Date.now() < deadline, "decision-timeout");
-        };
-        beforeSubmit();
-        return await runtime.writeContract(chainId, call(), beforeSubmit);
+        assertActive();
+        // Acquire the wallet first. Only hand over the call after the SDK has
+        // rechecked the context, independent of optional adapter callbacks.
+        const submit = await runtime.prepareContractWrite(chainId, account);
+        requireRule(typeof submit === "function", "writer-unavailable");
+        assertActive();
+        requireRule(now() < deadline, "decision-timeout");
+        return await submit(call());
       } finally {
         scope.nftApprovalBusy = false;
         stopWatching?.();

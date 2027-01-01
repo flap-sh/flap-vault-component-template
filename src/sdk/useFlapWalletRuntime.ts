@@ -43,10 +43,10 @@ export function useFlapWalletRuntime({ connect, readOnly = false, mediaUploader 
       switchChain: async (chainId) => { if (readOnly) throw new Error("Preview fixtures cannot switch a wallet."); await switchChain(config, { chainId }); },
       readContract,
       simulateContract: async (chainId, request) => (await publicClient(chainId).simulateContract(request as never)).result,
-      writeContract: async (chainId, request, beforeSubmit) => {
-        const client = await walletClient(chainId, request.account);
-        beforeSubmit?.();
-        return client.writeContract(request as never);
+      writeContract: async (chainId, request) => (await walletClient(chainId, request.account)).writeContract(request as never),
+      prepareContractWrite: async (chainId, address) => {
+        const client = await walletClient(chainId, address);
+        return request => client.writeContract(request as never);
       },
       sendTransaction: async (chainId, request) => (await walletClient(chainId, request.account)).sendTransaction(request as never),
       waitForTx: async (chainId, hash) => { const receipt = await pollTransactionReceipt(publicClient(chainId), hash); return { hash: receipt.transactionHash, status: receipt.status, blockNumber: receipt.blockNumber, logs: receipt.logs }; },

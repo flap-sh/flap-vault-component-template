@@ -397,7 +397,8 @@ export const useBalance=()=>({data:undefined});`;
  const wagmiActions=`export const getAccount=()=>({address:globalThis.env.state.user,chainId:globalThis.env.state.chain,isConnected:true});
 export const watchAccount=(_config,{onChange})=>{globalThis.env.accountChanged=onChange;return()=>{delete globalThis.env.accountChanged;}};
 export const getPublicClient=(_config,{chainId})=>globalThis.env.clients[chainId];
-export const getWalletClient=async()=>globalThis.env.walletClient;export const switchChain=async()=>{};export const disconnect=()=>{};`;
+export const getWalletClient=async()=>{await globalThis.env.waitForWallet?.();return globalThis.env.walletClient;};
+export const switchChain=async()=>{};export const disconnect=()=>{};`;
  await build({absWorkingDir:ROOT,nodePaths:[path.join(ROOT,'node_modules')],stdin:{contents:entry,resolveDir:ROOT,sourcefile:'provider-harness.tsx',loader:'tsx'},outfile:path.join(tmp,'app.js'),bundle:true,format:'esm',platform:'browser',jsx:'automatic',plugins:[{name:'provider-fixtures',setup(b){b.onResolve({filter:/^wagmi(?:\/actions)?$/},({path})=>({path,namespace:'fixture'}));b.onResolve({filter:/^@\/src\/ui$/},()=>({path:'ui',namespace:'fixture'}));b.onLoad({filter:/.*/,namespace:'fixture'},({path})=>({contents:path==='wagmi'?wagmi:path==='wagmi/actions'?wagmiActions:'export const Alert=()=>null;',loader:'js'}));}}]});
  server=createServer(async(req,res)=>{res.setHeader('Content-Type',req.url==='/app.js'?'text/javascript':'text/html');res.end(req.url==='/app.js'?await readFile(path.join(tmp,'app.js')):'<div id="root"></div><div id="mini-app-root"></div><script type="module" src="/app.js"></script>');});
  await new Promise(r=>server.listen(0,'127.0.0.1',r));
@@ -832,6 +833,7 @@ export const getWalletClient=async()=>globalThis.env.walletClient;export const s
      preview: { releaseContext: { preview: true } }, legacy: { releaseContext: undefined },
      otherWallet: { session: { ...session, address: operator } },
      noWatcher: { runtime: { ...runtime, watchAccount: undefined } },
+     legacyWriter: { runtime: { ...runtime, prepareContractWrite: undefined } },
    })) {
      await render(props);
      miniAppSdk.context.releaseContext = releaseContext;
@@ -840,8 +842,28 @@ export const getWalletClient=async()=>globalThis.env.walletClient;export const s
    }
    await render();
    const hidden = !("releaseContext" in miniAppSdk.context) && !("releaseContext" in miniAppSdk.forChain(56).context);
-   failures.revoked = await request();
+   const decode = TextDecoder.prototype.decode;
+   const read = ReadableStreamDefaultReader.prototype.read;
+   try {
+     TextDecoder.prototype.decode = ReadableStreamDefaultReader.prototype.read = () => {
+       ambientCalls++;
+       throw new Error("Unexpected App decoder or reader");
+     };
+     failures.revoked = await request();
+   } finally {
+     TextDecoder.prototype.decode = decode;
+     ReadableStreamDefaultReader.prototype.read = read;
+   }
    const success = await request();
+   // Change away and back after the decision, while Wagmi is acquiring the client.
+   env.waitForWallet = async () => {
+     for (const chainId of [97, 56]) {
+       env.state.chain = chainId;
+       env.accountChanged();
+     }
+   };
+   failures.walletAcquisition = await request();
+   delete env.waitForWallet;
    for (const key of ["manifest", "release", "chain", "account", "walletEvent", "duplicate", "unmount"]) {
      const entered = Promise.withResolvers();
      const gate = Promise.withResolvers();
@@ -868,8 +890,10 @@ export const getWalletClient=async()=>globalThis.env.walletClient;export const s
  });
  assert(approval.hidden);
  assert.equal(approval.ambientCalls, 0);
- assert.equal(reviewRequests, 9);
+ assert.equal(reviewRequests, 10);
  assert.match(approval.failures.noWatcher, /account-observation-unavailable/);
+ assert.match(approval.failures.legacyWriter, /writer-unavailable/);
+ assert.match(approval.failures.walletAcquisition, /context-changed/);
  assert.match(approval.failures.revoked, /not-approved/);
  assert.equal(approval.success, "sent");
  assert.equal(approval.failures.first, "sent");

@@ -203,10 +203,21 @@ with `sdkFeatures.appErc1155Approval = 1`, and a host that passes the verified
 Portal release to the Runtime. Stable 0.1.56 does not support this feature.
 
 Hosts must import the Runtime before evaluating any App modules. It captures
-the host's review transport and confirmation dialog at import time. Custom
-wallet runtimes must supply `watchAccount` with a working unsubscribe function
-for both grants and revocations. Report each account or network change, even
-when the wallet immediately switches back. Reads work without this subscription.
+the host's review transport, stream reader, decoder methods and confirmation
+dialog at import time. The built-in Wagmi bridge supports both grants and
+revocations. Custom wallet adapters must provide both of these capabilities.
+
+- `watchAccount(onChange)` reports every account or network change, even when
+  the wallet immediately switches back. It must return an unsubscribe function.
+- `prepareContractWrite(chainId, account)` awaits wallet acquisition, verifies
+  the chain and account, then returns a function that immediately forwards
+  the request to that client. Finish all asynchronous preparation before
+  returning the function. The Runtime rechecks the release, wallet and review
+  deadline before passing the request to it.
+
+Without either capability, the Runtime rejects grants and revocations before
+prompting. Reads and ordinary `writeContract` operations keep their existing
+adapter requirements.
 
 Declare one fixed market proxy and one NFT proxy for the entire package.
 Replace the address placeholders with the audited proxies and keep the existing
