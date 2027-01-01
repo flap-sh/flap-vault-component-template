@@ -18,12 +18,16 @@ export function useFlapWalletRuntime({ connect, readOnly = false, mediaUploader 
   const connectRef = useRef(connect); connectRef.current = connect;
   return useMemo(() => {
     const publicClient = (chainId: number) => { const client = getPublicClient(config, { chainId }); if (!client) throw new Error(`No host public client for ${chainId}.`); return client; };
-    const walletClient = async (chainId: number, expected: Address) => {
+    const withWalletClient = async (
+      chainId: number, expected: Address,
+      submit: (client: Awaited<ReturnType<typeof getWalletClient>>) => Promise<Address>,
+    ) => {
       if (readOnly) throw new Error("Preview fixtures cannot authorize transactions.");
       const client = await getWalletClient(config, { chainId });
       const current = getAccount(config);
       if (!current.isConnected || current.chainId !== chainId || current.address?.toLowerCase() !== expected.toLowerCase() || client.account.address.toLowerCase() !== expected.toLowerCase() || client.chain.id !== chainId) throw new Error("The host wallet changed. Review the account and network again.");
-      return client;
+      // Keep both the client and the write capability inside this bridge.
+      return submit(client);
     };
     const readContract = async (chainId: number, request: ContractReadRequest, blockNumber?: bigint) => {
       const client = publicClient(chainId);
@@ -43,12 +47,9 @@ export function useFlapWalletRuntime({ connect, readOnly = false, mediaUploader 
       switchChain: async (chainId) => { if (readOnly) throw new Error("Preview fixtures cannot switch a wallet."); await switchChain(config, { chainId }); },
       readContract,
       simulateContract: async (chainId, request) => (await publicClient(chainId).simulateContract(request as never)).result,
-      writeContract: async (chainId, request) => (await walletClient(chainId, request.account)).writeContract(request as never),
-      prepareContractWrite: async (chainId, address) => {
-        const client = await walletClient(chainId, address);
-        return request => client.writeContract(request as never);
-      },
-      sendTransaction: async (chainId, request) => (await walletClient(chainId, request.account)).sendTransaction(request as never),
+      writeContract: (chainId, request) => withWalletClient(chainId, request.account, client => client.writeContract(request as never)),
+      writeNftApproval: (chainId, address, buildRequest) => withWalletClient(chainId, address, client => client.writeContract(buildRequest() as never)),
+      sendTransaction: (chainId, request) => withWalletClient(chainId, request.account, client => client.sendTransaction(request as never)),
       waitForTx: async (chainId, hash) => { const receipt = await pollTransactionReceipt(publicClient(chainId), hash); return { hash: receipt.transactionHash, status: receipt.status, blockNumber: receipt.blockNumber, logs: receipt.logs }; },
       getCode: (chainId, address) => publicClient(chainId).getCode({ address }),
       createDisplayReadSnapshot: async chainId => {

@@ -289,6 +289,103 @@ test("shared prototypes remain protected after reassignment, destructuring and i
   `, null)), []);
 });
 
+test("all conditional origins and reflected mutators are checked, including indirect calls", (t) => {
+  const check = fixture(t);
+  const cases = [
+    'const p = flag ? Promise.prototype : Promise.prototype; p.then = replacement;',
+    'Object.defineProperty(flag ? local : Promise.prototype, "then", descriptor);',
+    'const setter = flag ? Object.keys : Object.assign; setter(Promise.prototype, methods);',
+    'let setter = Object.assign; if (flag) setter = Object.keys; setter(Promise.prototype, methods);',
+    'const NS = flag ? JSON : Reflect; NS.deleteProperty(Promise.prototype, "then");',
+    'const proto = local || Promise.prototype; proto.then = replacement;',
+    'const proto = Object.prototype ?? local; proto.then = replacement;',
+    'const proto = flag && Promise.prototype; proto.then = replacement;',
+    'const proto = (local, Promise.prototype); proto.then = replacement;',
+    'const [proto = Promise.prototype] = []; proto.then = replacement;',
+    'Object.getOwnPropertyDescriptor(Object, "defineProperty").value(Object.prototype, "then", descriptor);',
+    'const { value: drop } = Object.getOwnPropertyDescriptor(Reflect, "deleteProperty")!; drop(Promise.prototype, "then");',
+    'Reflect.getOwnPropertyDescriptor(Reflect, "set")?.value(Promise.prototype, "then", replacement);',
+    'const {assign: { value: merge }} = Object.getOwnPropertyDescriptors(Object); merge(JSON, methods);',
+    'const { get } = Reflect; const op = get(Object, "define" + "Property"); op(Object.prototype, "then", descriptor);',
+    'const proto = Object.getOwnPropertyDescriptor(Promise, "prototype").value; proto.then = replacement;',
+    'const desc = Object.getOwnPropertyDescriptor.call(null, Reflect, "set"); desc.value(Promise.prototype, "then", replacement);',
+    'const get = Object.getOwnPropertyDescriptor.bind(Object); get(Object, "assign").value(Promise.prototype, methods);',
+    'Reflect.get.apply(null, [Object, "defineProperty"])(Promise.prototype, "then", descriptor);',
+    'const args = [Promise.prototype, "then", descriptor]; Object.defineProperty.apply(null, args);',
+    'const args = flag ? [local] : [Object.prototype]; Object.assign(...args, methods);',
+    'const args = [local, "then", replacement, Function.prototype]; Reflect.set.apply(null, args);',
+  ];
+  const blocked = (source) => network(check(source, null)).some((item) => item.ruleId === "forbidden-api/browser-global-escape");
+  assert.deepEqual(cases.filter((source) => !blocked(source)), []);
+  for (const source of [
+    'const invoke = flag ? helper : Reflect.apply; invoke(Object.assign, null, args);',
+    'const { value: invoke } = Object.getOwnPropertyDescriptor(Reflect, "apply")!; invoke(set, null, args);',
+    'const { construct } = Reflect; construct(Object, args);',
+  ]) {
+    assert(network(check(source, null)).some((item) => item.ruleId === "forbidden-api/function-constructor"), source);
+  }
+  assert.deepEqual(network(check(`
+    const read = flag ? Object.keys : Reflect.ownKeys;
+    read(flag ? Object.prototype : Promise.prototype);
+    const target = flag ? {} : Object.create(null);
+    const { value: merge } = Object.getOwnPropertyDescriptor(Object, "assign")!;
+    merge(target, methods);
+    const record = { setter: helper };
+    Object.getOwnPropertyDescriptor(record, "setter").value(Promise.prototype, "then");
+    const descriptor = Object.getOwnPropertyDescriptor(Object, "defineProperty");
+    descriptor.value = replacement;
+    const args = [local, "then", descriptor];
+    Object.defineProperty.apply(null, args);
+  `, null)), []);
+});
+
+test("shared binary, worker and callable prototypes are protected independently of instance writes", (t) => {
+  const check = fixture(t);
+  const cases = [
+    'Object.defineProperty(Uint8Array.prototype, "byteLength", descriptor);',
+    'const T = Uint16Array; Object.getPrototypeOf(T.prototype).byteLength = replacement;',
+    'const bytes = new Int32Array(1); const p = Object.getPrototypeOf(bytes); Reflect.set(p, "set", replacement);',
+    'Reflect.getPrototypeOf(Float64Array.of(0)).set = replacement;',
+    'Object.getPrototypeOf(new DataView(buffer)).getUint8 = replacement;',
+    'const fn = () => 0; Object.getPrototypeOf(fn).then = replacement;',
+    'Reflect.getPrototypeOf(async () => 0).then = replacement;',
+    'Object.getPrototypeOf(function () {}).then = replacement;',
+    'const fn = async function* () {}; Object.defineProperty(Object.getPrototypeOf(fn), "then", descriptor);',
+    'function local() {} const fn = local; Object.getPrototypeOf(fn).then = replacement;',
+    'const fn = (() => 0).bind(null); Object.getPrototypeOf(fn).then = replacement;',
+    'const fn = () => 0; const p = fn.__proto__; p.then = replacement;',
+    'const fn = () => 0; fn.constructor.prototype.then = replacement;',
+    ...["ArrayBuffer", "SharedArrayBuffer", "Uint8ClampedArray", "BigUint64Array", "TextEncoder",
+      "Worker", "MessagePort", "EventTarget", "MessageEvent", "Blob", "URL"].map((name) =>
+      `Object.defineProperty(${name}.prototype, "then", descriptor);`),
+  ];
+  const blocked = (source) => network(check(source, null)).some((item) => item.ruleId === "forbidden-api/browser-global-escape");
+  assert.deepEqual(cases.filter((source) => !blocked(source)), []);
+  assert.deepEqual(network(check(`
+    const bytes = new Uint8Array(4);
+    bytes[0] = 1;
+    bytes.set([42], 1);
+    const length = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(bytes), "byteLength");
+    const fn = async () => 0;
+    fn.custom = true;
+    Object.assign(fn, { label: "ok" });
+    const proto = Object.getPrototypeOf(fn);
+    function setup(Uint8Array: any, EventTarget: any) {
+      Uint8Array.prototype.byteLength = replacement;
+      EventTarget.prototype.send = replacement;
+    }
+  `, null)), []);
+});
+
+test("shared alias paths are memoized and excessive branching cannot skip validation", (t) => {
+  const check = fixture(t);
+  const chain = (length, branch) => "const v0 = local;" + Array.from({ length }, (_, i) =>
+    `const v${i + 1} = flag ? v${i}.left : v${i}.${branch};`).join("") + `v${length}.then = replacement;`;
+  assert.deepEqual(network(check(chain(80, "left"), null)), []);
+  assert(network(check(chain(24, "right"), null)).some((issue) =>
+    issue.ruleId === "forbidden-api/browser-global-escape" && /too complex/.test(issue.message)));
+});
+
 test("local fetch assignments and property writes leave a declared static global fetch eligible for review", (t) => {
   const check = fixture(t);
   const result = check(`

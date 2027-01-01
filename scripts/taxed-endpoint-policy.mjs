@@ -41,16 +41,42 @@ export function queryFreeDeclarations(declaredUrls) {
   });
 }
 
+// Keep the checker deterministic across Node and browser versions. Protect
+// whole families of shared intrinsics, not just methods on the review path.
 const protectedGlobals = new Set([
-  "fetch", "encodeURIComponent", "Promise", "TextDecoder", "Response", "Headers", "ReadableStream", "ReadableStreamDefaultReader",
-  "Object", "Reflect", "JSON", "Array", "String", "Number", "RegExp", "Date", "Function",
-  "URLSearchParams", "AbortController", "structuredClone", "confirm", "setTimeout", "clearTimeout",
+  "Object", "Reflect", "JSON", "Array", "String", "Number", "RegExp", "Date", "Function", "Boolean", "BigInt",
+  "Promise", "Symbol", "Proxy", "Math", "Error", "TypeError", "Map", "Set", "WeakMap", "WeakSet",
+  "ArrayBuffer", "SharedArrayBuffer", "DataView", "Int8Array", "Uint8Array", "Uint8ClampedArray",
+  "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "BigInt64Array", "BigUint64Array",
+  "Float16Array", "Float32Array", "Float64Array", "Atomics", "TextDecoder", "TextEncoder",
+  "Worker", "SharedWorker", "MessageChannel", "MessagePort", "EventTarget", "Event", "MessageEvent", "ErrorEvent",
+  "URL", "URLSearchParams", "Blob", "File", "Request", "Response", "Headers", "AbortController", "AbortSignal",
+  "ReadableStream", "ReadableStreamDefaultReader", "ReadableStreamBYOBReader", "WritableStream", "TransformStream",
+  "fetch", "encodeURIComponent", "structuredClone", "confirm", "setTimeout", "clearTimeout", "queueMicrotask",
 ]);
 const mutationMethods = new Set([
   "assign", "defineProperty", "defineProperties", "deleteProperty", "set", "setPrototypeOf",
+  "freeze", "seal", "preventExtensions",
 ]);
 
-const isReflection = (path) => path?.[0] === "Object" || path?.[0] === "Reflect";
+const isReflection = (path) => path[0] === "Object" || path[0] === "Reflect";
+const isMutator = (path) => isReflection(path) && path.length >= 2 && (path[1] == null || mutationMethods.has(path[1]));
+
+// The same invocation forms can return aliases or mutate an existing object.
+function reflectionArguments(method, args, ts) {
+  if (method.length === 2) return args;
+  if (method.length !== 3 || args.length < 2) return [];
+  if (method[2] === "call" || method[2] === "bind") return args.slice(1);
+  const list = unwrap(args[1], ts);
+  return method[2] === "apply" && ts.isArrayLiteralExpression(list) ? list.elements : [];
+}
+
+// Different branches may expose different capabilities. Keep all distinct
+// paths, even when a benign method happens to be listed first.
+function unionPaths(paths) {
+  if (paths.length < 2) return paths;
+  return [...new Map(paths.map((path) => [JSON.stringify(path), path])).values()];
+}
 
 function globalReferences(sourceFile, ts, isGlobal, { resolveBinding, resolvePropertyKey } = {}) {
   const isMember = (node) => ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node);
@@ -83,10 +109,21 @@ function globalReferences(sourceFile, ts, isGlobal, { resolveBinding, resolvePro
 
   // Index by the lexical binding, never by the spelling of a local variable.
   const writes = new Map();
+  const functions = new Set();
+  const conditionalAssignments = new Set([
+    ts.SyntaxKind.BarBarEqualsToken, ts.SyntaxKind.AmpersandAmpersandEqualsToken, ts.SyntaxKind.QuestionQuestionEqualsToken,
+  ]);
+  const choices = new Set([
+    ...conditionalAssignments, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.QuestionQuestionToken,
+  ]);
   const indexWrites = (node) => {
-    const declaration = ts.isVariableDeclaration(node) || ts.isParameter(node);
-    const assignment = ts.isBinaryExpression(node) && [ts.SyntaxKind.EqualsToken, ts.SyntaxKind.BarBarEqualsToken,
-      ts.SyntaxKind.AmpersandAmpersandEqualsToken, ts.SyntaxKind.QuestionQuestionEqualsToken].includes(node.operatorToken.kind);
+    if (node.name && (ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node))) {
+      const binding = resolveBinding?.(node.name);
+      if (binding) functions.add(binding);
+    }
+    const declaration = ts.isVariableDeclaration(node) || ts.isParameter(node) || ts.isBindingElement(node);
+    const assignment = ts.isBinaryExpression(node)
+      && (node.operatorToken.kind === ts.SyntaxKind.EqualsToken || conditionalAssignments.has(node.operatorToken.kind));
     const value = declaration ? node.initializer : assignment && node.right;
     if (value) {
       const statement = declaration ? node.parent.parent : node.parent;
@@ -103,69 +140,98 @@ function globalReferences(sourceFile, ts, isGlobal, { resolveBinding, resolvePro
   };
   indexWrites(sourceFile);
 
-  const prototypeKey = Symbol("prototype lookup");
   const owner = (node) => ts.findAncestor(node, ts.isFunctionLike);
-  // Follow only the requested path. Normal writes to an instance do not
-  // mutate its shared prototype, and ordinary calls return unrelated values.
-  const globalPath = (expression, keys = [], seen = new Map()) => {
+  // An instance has its own writable properties. Only its constructor and
+  // inherited prototype expose the shared intrinsics.
+  const instancePaths = (name, keys) => {
+    if (keys[0] === "__proto__") return [[name, "prototype", ...keys.slice(1)]];
+    if (keys[0] === "constructor") return [[name, ...keys.slice(1)]];
+    if (name === "Function" && keys[0] === "bind") return [[name, "prototype", ...keys]];
+    return [];
+  };
+  // A short chain of conditional aliases can expand into exponentially many
+  // distinct projections. Bound each lookup and reject an incomplete check.
+  let exceededAt = null;
+  const globalPaths = (expression, keys = [], budget = { remaining: 32768, seen: new Map() }, depth = 0) => {
     const node = unwrap(expression, ts);
-    if (!node) return null;
+    if (!node || exceededAt) return [];
+    if (depth > 384 || --budget.remaining < 0) {
+      exceededAt = node;
+      return [];
+    }
+    const lookup = (source, path = keys) => globalPaths(source, path, budget, depth + 1);
     if (ts.isIdentifier(node)) {
-      if (isGlobal(node)) return protectedGlobals.has(node.text) ? [node.text, ...keys] : null;
+      if (isGlobal(node)) return protectedGlobals.has(node.text) ? [[node.text, ...keys]] : [];
       // An active reference breaks cycles. Reuse a completed lookup only for
       // the same path, since one tuple can provide several different aliases.
+      const { seen } = budget;
       const cached = seen.get(node);
-      if (cached === null) return null;
-      if (cached && keys.length === cached.keys.length && keys.every((key, i) => key === cached.keys[i])) return cached.path;
+      if (cached === null) return [];
+      if (cached && keys.length === cached.keys.length && keys.every((key, i) => key === cached.keys[i])) return cached.paths;
       seen.set(node, null);
-      const sources = writes.get(resolveBinding?.(node)) ?? [];
-      let path = null;
+      const binding = resolveBinding?.(node);
+      const sources = writes.get(binding) ?? [];
+      const found = functions.has(binding) ? instancePaths("Function", keys) : [];
       for (let i = sources.length - 1; i >= 0; i--) {
         const source = sources[i];
         if (source.value.end > node.pos && owner(source.value) === owner(node)) continue;
-        path = globalPath(source.value, [...source.keys, ...keys], seen);
-        if (path) break;
-        // A direct assignment in our enclosing block replaces older values.
-        // Conditional writes and writes in closures are only possible sources.
+        found.push(...lookup(source.value, [...source.keys, ...keys]));
+        // Only an unconditional write in our enclosing block replaces older values.
         const block = source.block;
         if (block && (ts.isBlock(block) || ts.isSourceFile(block)) && block.pos <= node.pos
             && node.end <= block.end && source.value.end <= node.pos) break;
       }
-      seen.set(node, { keys, path });
-      return path;
+      const paths = unionPaths(found);
+      seen.set(node, { keys, paths });
+      return paths;
     }
-    if (isMember(node)) {
-      const key = node.name?.text ?? computedKey(node.argumentExpression);
-      return globalPath(node.expression, [key === "__proto__" ? prototypeKey : key, ...keys], seen);
+    if (isMember(node)) return lookup(node.expression, [node.name?.text ?? computedKey(node.argumentExpression), ...keys]);
+    if (ts.isConditionalExpression(node)) return unionPaths([...lookup(node.whenTrue), ...lookup(node.whenFalse)]);
+    if (ts.isBinaryExpression(node)) {
+      const op = node.operatorToken.kind;
+      if (op === ts.SyntaxKind.EqualsToken || op === ts.SyntaxKind.CommaToken) return lookup(node.right);
+      if (choices.has(op)) return unionPaths([...lookup(node.left), ...lookup(node.right)]);
     }
-    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
-      return globalPath(node.right, keys, seen);
-    }
-    const prototypeOf = (name) => keys[0] === prototypeKey ? [name, "prototype", ...keys.slice(1)] : null;
+    if (ts.isFunctionLike(node) || ts.isClassExpression(node)) return instancePaths("Function", keys);
     if (ts.isArrayLiteralExpression(node)) {
-      if (keys[0] === prototypeKey) return prototypeOf("Array");
-      if (/^\d+$/.test(keys[0])) return globalPath(node.elements[keys[0]], keys.slice(1), seen);
+      if (/^\d+$/.test(keys[0])) return lookup(node.elements[keys[0]], keys.slice(1));
+      return instancePaths("Array", keys);
     }
     if (ts.isObjectLiteralExpression(node) && keys[0] != null) {
-      if (keys[0] === prototypeKey) return prototypeOf("Object");
       const prop = node.properties.find((entry) => entry.name?.text === keys[0]);
       if (prop && (ts.isPropertyAssignment(prop) || ts.isShorthandPropertyAssignment(prop))) {
-        return globalPath(prop.initializer ?? prop.name, keys.slice(1), seen);
+        return lookup(prop.initializer ?? prop.name, keys.slice(1));
       }
+      if (prop && ts.isMethodDeclaration(prop)) return instancePaths("Function", keys.slice(1));
+      return instancePaths("Object", keys);
     }
-    if (ts.isNewExpression(node) || ts.isCallExpression(node)) {
-      const method = globalPath(node.expression, [], seen);
-      if (!method) return null;
-      if (ts.isNewExpression(node) || method[0] === "Promise") return prototypeOf(method[0]);
-      if (!isReflection(method) || node.arguments.length !== 1) return null;
-      if (method.length === 3 && method[2] === "bind" && mutationMethods.has(method[1])) return [...method.slice(0, 2), ...keys];
-      if (method.length === 2 && method[1] === "getPrototypeOf") {
-        return globalPath(node.arguments[0], [prototypeKey, ...keys], seen);
+    if (!ts.isNewExpression(node) && !ts.isCallExpression(node)) return [];
+    const methods = lookup(node.expression, []);
+    return unionPaths(methods.flatMap((method) => {
+      if (ts.isNewExpression(node) || !isReflection(method)) return instancePaths(method[0], keys);
+      if (method.length === 3 && method[2] === "bind") {
+        return node.arguments.length <= 1 ? [[...method.slice(0, 2), ...keys]] : [];
       }
-    }
-    return null;
+      const args = reflectionArguments(method, node.arguments, ts);
+      if (!args.length) return [];
+      // Treat reflection as a projection of the original object. A descriptor
+      // is a writable copy, but its value may still be a shared reference.
+      switch (method[1]) {
+        case "getPrototypeOf": return lookup(args[0], ["__proto__", ...keys]);
+        case "get": return lookup(args[0], [computedKey(args[1]), ...keys]);
+        case "getOwnPropertyDescriptor":
+        case "getOwnPropertyDescriptors": {
+          const [name, field, ...rest] = method[1] === "getOwnPropertyDescriptor" ? [computedKey(args[1]), ...keys] : keys;
+          const projected = method[1] === "getOwnPropertyDescriptor" ? keys.length > 0 : keys.length > 1;
+          if (field === "value" || (projected && field == null)) return lookup(args[0], [name, ...rest]);
+          if (field === "get" || field === "set") return instancePaths("Function", rest);
+          return [];
+        }
+        default: return [];
+      }
+    }));
   };
-  return { targets, globalPath, isMember };
+  return { targets, globalPaths, isMember, incompleteAt: () => exceededAt };
 }
 
 // Imported modules can replace the globals used by other components or the SDK,
@@ -173,11 +239,11 @@ function globalReferences(sourceFile, ts, isGlobal, { resolveBinding, resolvePro
 export function collectQueryGlobalMutationIssues(sourceFile, ts, isGlobal, file, options) {
   const issues = [];
   const reported = new Set();
-  const { targets, globalPath, isMember } = globalReferences(sourceFile, ts, isGlobal, options);
-  const checkMutation = (target, mutateObject = false) => {
+  const { targets, globalPaths, isMember, incompleteAt } = globalReferences(sourceFile, ts, isGlobal, options);
+  const checkMutation = (target, mutateObject = false, keys = []) => {
     // Reassigning a local binding does not change the object it used to point to.
     if (!mutateObject && ts.isIdentifier(target) && !isGlobal(target)) return;
-    const root = globalPath(!mutateObject && isMember(target) ? target.expression : target)?.[0];
+    const root = globalPaths(!mutateObject && isMember(target) ? target.expression : target, keys)[0]?.[0];
     if (!root || reported.has(target)) return;
     reported.add(target);
     issues.push({
@@ -187,13 +253,6 @@ export function collectQueryGlobalMutationIssues(sourceFile, ts, isGlobal, file,
       file,
       line: sourceFile.getLineAndCharacterOfPosition(target.getStart(sourceFile)).line + 1,
     });
-  };
-  const mutationArguments = (method, args) => {
-    if (method.length === 2) return args;
-    if (method.length !== 3 || args.length < 2) return [];
-    if (method[2] === "call" || method[2] === "bind") return args.slice(1);
-    const list = unwrap(args[1], ts);
-    return method[2] === "apply" && ts.isArrayLiteralExpression(list) ? list.elements : [];
   };
   const assigned = (target) => targets(target, (node) => checkMutation(node));
   const visit = (node) => {
@@ -207,19 +266,49 @@ export function collectQueryGlobalMutationIssues(sourceFile, ts, isGlobal, file,
     } else if (ts.isDeleteExpression(node)) {
       assigned(node.expression);
     } else if (ts.isCallExpression(node) && node.arguments.length) {
-      const method = globalPath(node.expression);
-      if (isReflection(method) && mutationMethods.has(method[1])) {
-        const args = mutationArguments(method, node.arguments);
-        // Reflect.set can name a separate receiver for the write.
-        const target = method[1] === "set" && args.length >= 4 ? args[3] : args[0];
-        if (target) checkMutation(unwrap(target, ts), true);
-      } else if (method?.at(-1) === "__defineGetter__" || method?.at(-1) === "__defineSetter__") {
-        checkMutation(node.expression, true);
+      for (const method of globalPaths(node.expression)) {
+        if (method[0] === "Reflect" && (method[1] === "construct" || method[1] === "apply")) {
+          // Direct calls are already rejected by vault-check. Preserve that
+          // policy through aliases, computed properties and descriptors.
+          const callee = unwrap(node.expression, ts);
+          if (ts.isPropertyAccessExpression(callee) && unwrap(callee.expression, ts).text === "Reflect") continue;
+          issues.push({
+            severity: "blocking",
+            ruleId: "forbidden-api/function-constructor",
+            message: "Reflection-based invocation (Reflect.construct/apply) is not allowed inside Vault components.",
+            file,
+            line: sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1,
+          });
+          break;
+        } else if (isMutator(method)) {
+          const args = reflectionArguments(method, node.arguments, ts);
+          // An argument list can itself be an alias or conditional tuple.
+          const list = method[2] === "apply" && !args.length ? node.arguments[1]
+            : args[0] && ts.isSpreadElement(args[0]) ? args[0].expression : undefined;
+          if (list) {
+            checkMutation(list, true, [0]);
+            if (method[1] === "set") checkMutation(list, true, [3]);
+            continue;
+          }
+          // Reflect.set can name a separate receiver for the write.
+          const target = method[1] === "set" && args.length >= 4 ? args[3] : args[0];
+          if (target) checkMutation(unwrap(target, ts), true);
+        } else if (method.at(-1) === "__defineGetter__" || method.at(-1) === "__defineSetter__") {
+          checkMutation(node.expression, true);
+        }
       }
     }
     ts.forEachChild(node, visit);
   };
   visit(sourceFile);
+  const incomplete = incompleteAt();
+  if (incomplete) issues.push({
+    severity: "blocking",
+    ruleId: "forbidden-api/browser-global-escape",
+    message: "Alias resolution is too complex to check for global mutations. Simplify nested aliases and conditional expressions.",
+    file,
+    line: sourceFile.getLineAndCharacterOfPosition(incomplete.getStart(sourceFile)).line + 1,
+  });
   return issues;
 }
 

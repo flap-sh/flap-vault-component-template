@@ -825,7 +825,7 @@ export const switchChain=async()=>{};export const disconnect=()=>{};`;
  }
  // Intercept the host's real browser request outside the App realm.
  let reviewRequests = 0;
- await page.route("https://workbench.utter.cash/api/runtime/approval?*", async route => {
+ await page.context().route("https://workbench.utter.cash/api/runtime/approval?*", async route => {
    const target = Object.fromEntries(new URL(route.request().url()).searchParams);
    for (const key of ["protocolVersion", "chainId", "registryChainId"]) target[key] = Number(target[key]);
    const revision = ++reviewRequests;
@@ -871,7 +871,7 @@ export const switchChain=async()=>{};export const disconnect=()=>{};`;
      preview: { releaseContext: { preview: true } }, legacy: { releaseContext: undefined },
      otherWallet: { session: { ...session, address: operator } },
      noWatcher: { runtime: { ...runtime, watchAccount: undefined } },
-     legacyWriter: { runtime: { ...runtime, prepareContractWrite: undefined } },
+     legacyWriter: { runtime: { ...runtime, writeNftApproval: undefined } },
    })) {
      await render(props);
      miniAppSdk.context.releaseContext = releaseContext;
@@ -883,6 +883,14 @@ export const switchChain=async()=>{};export const disconnect=()=>{};`;
    const decode = TextDecoder.prototype.decode;
    const read = ReadableStreamDefaultReader.prototype.read;
    const getPrototypeOf = Object.getPrototypeOf;
+   const size = Object.getOwnPropertyDescriptor(getPrototypeOf(Uint8Array.prototype), "byteLength").get;
+   const messageData = Object.getOwnPropertyDescriptor(MessageEvent.prototype, "data");
+   const reviewing = Promise.withResolvers();
+   const releaseReview = Promise.withResolvers();
+   globalThis.waitForDecision = () => { reviewing.resolve(); return releaseReview.promise; };
+   let chunks = 0;
+   let buffers = 0;
+   let decisions = 0;
    try {
      Object.getPrototypeOf = value => {
        if (value?.status === "revoked" && value.target?.permission === "erc1155Approval") {
@@ -895,8 +903,35 @@ export const switchChain=async()=>{};export const disconnect=()=>{};`;
        ambientCalls++;
        throw new Error("Unexpected App decoder or reader");
      };
-     failures.revoked = await request();
+     const revoked = request();
+     await Promise.race([reviewing.promise, revoked.then(message => { throw new Error("Review did not start: " + message); })]);
+     // Install these only after fetch starts. A page-side reader would expose
+     // its chunk to native promise resolution before any post-await checks.
+     Object.defineProperty(Object.prototype, "then", {
+       configurable: true, get() {
+         if (Object.hasOwn(this, "done") && this.value instanceof Uint8Array) {
+           chunks++;
+           delete Object.prototype.then;
+         }
+       },
+     });
+     Object.defineProperty(Uint8Array.prototype, "byteLength", {
+       configurable: true, get() { buffers++; return Reflect.apply(size, this, []); },
+     });
+     Object.defineProperty(MessageEvent.prototype, "data", {
+       configurable: true, get() {
+         const value = Reflect.apply(messageData.get, this, []);
+         if (typeof value === "boolean") { decisions++; return true; }
+         return value;
+       },
+     });
+     releaseReview.resolve();
+     failures.revoked = await revoked;
    } finally {
+     delete globalThis.waitForDecision;
+     delete Object.prototype.then;
+     delete Uint8Array.prototype.byteLength;
+     Object.defineProperty(MessageEvent.prototype, "data", messageData);
      Object.getPrototypeOf = getPrototypeOf;
      TextDecoder.prototype.decode = decode;
      ReadableStreamDefaultReader.prototype.read = read;
@@ -920,6 +955,25 @@ export const switchChain=async()=>{};export const disconnect=()=>{};`;
      delete globalThis.waitForDecision;
    }
    const success = await request();
+   // Test the host bridge separately from the SDK's prototype integrity
+   // checks. Promise resolution must never expose a wallet writer.
+   const originalThen = Object.getOwnPropertyDescriptor(Function.prototype, "then");
+   const originalClient = env.walletClient;
+   let writerLookups = 0;
+   let bridgeWrites = 0;
+   try {
+     env.walletClient = { ...originalClient, writeContract: async () => { bridgeWrites++; return "0x" + "4".repeat(64); } };
+     Object.defineProperty(Function.prototype, "then", {
+       configurable: true, get() { writerLookups++; return undefined; },
+     });
+     await walletRuntime.writeNftApproval(56, owner, () => ({
+       account: owner, address: token, functionName: "setApprovalForAll", args: [operator, true], value: 0n,
+     }));
+   } finally {
+     env.walletClient = originalClient;
+     if (originalThen) Object.defineProperty(Function.prototype, "then", originalThen);
+     else delete Function.prototype.then;
+   }
    // Change away and back after the decision, while Wagmi is acquiring the client.
    env.waitForWallet = async () => {
      for (const chainId of [97, 56]) {
@@ -951,10 +1005,15 @@ export const switchChain=async()=>{};export const disconnect=()=>{};`;
      gate.resolve();
      failures[key === "duplicate" ? "first" : key] = await pending;
    }
-   return { hidden, failures, success, sent, token, operator, ambientCalls };
+   return { hidden, failures, success, sent, token, operator, ambientCalls, chunks, buffers, decisions, writerLookups, bridgeWrites };
  });
  assert(approval.hidden);
  assert.equal(approval.ambientCalls, 0);
+ assert.equal(approval.chunks, 0);
+ assert.equal(approval.buffers, 0);
+ assert.equal(approval.decisions, 0);
+ assert.equal(approval.writerLookups, 0);
+ assert.equal(approval.bridgeWrites, 1);
  assert.equal(reviewRequests, 11);
  assert.match(approval.failures.promiseHooks, /decision-unavailable/);
  assert.match(approval.failures.noWatcher, /account-observation-unavailable/);

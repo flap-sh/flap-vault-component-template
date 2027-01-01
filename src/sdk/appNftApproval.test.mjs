@@ -1,23 +1,68 @@
 import test from "node:test";
+import { resolveObjectURL } from "node:buffer";
+import { runInNewContext } from "node:vm";
 import assert from "node:assert/strict";
 import { buildSync } from "esbuild";
 import { encodeFunctionData, parseAbi } from "viem";
 
 const bundled = buildSync({ entryPoints: ["src/sdk/flapChainRuntime.ts"], bundle: true, platform: "node", format: "esm", write: false });
-// The host imports the Runtime before evaluating any App code. Install its
-// test transport before import, then restore the real globals for other tests.
-const host = { fetch() { throw new Error("No review fixture"); }, confirm() { return false; }, now: Date.now };
-async function loadRuntime() {
-  const { fetch, confirm } = globalThis;
+// Run the actual worker source against the local transport. The browser suite
+// checks the native Worker boundary, including transient prototype changes.
+const host = {
+  fetch() { throw new Error("No review fixture"); }, confirm() { return false; }, now: Date.now,
+  startTimer: setTimeout, workers: [], mode: "normal",
+};
+const decode = TextDecoder.prototype.decode;
+class WorkerDecoder extends TextDecoder {
+  decode(...args) { return Reflect.apply(decode, this, args); }
+}
+class ReviewWorker extends EventTarget {
+  constructor(url) {
+    super();
+    if (host.mode === "blocked") throw new Error("Worker blocked");
+    this.url = url;
+    this.source = resolveObjectURL(url).text();
+    host.workers.push(this);
+  }
+  postMessage(input) {
+    const data = structuredClone(input);
+    this.input = data;
+    if (host.mode === "post-error") throw new Error("Could not clone");
+    if (host.mode === "error" || host.mode === "messageerror") {
+      this.dispatchEvent(new Event(host.mode));
+      return;
+    }
+    if (host.mode === "malformed" || host.mode === "synthetic") {
+      const event = new MessageEvent("message", { data: host.mode === "synthetic" ? true : "true" });
+      if (host.mode === "malformed") Object.defineProperty(event, "isTrusted", { value: true });
+      this.dispatchEvent(event);
+      return;
+    }
+    void this.source.then(async source => {
+      const self = { postMessage: result => {
+        const event = new MessageEvent("message", { data: result });
+        if (!this.stopped) this.dispatchEvent(Object.defineProperty(event, "isTrusted", { value: true }));
+      } };
+      runInNewContext(source, { self, fetch: host.fetch, TextDecoder: WorkerDecoder, URLSearchParams });
+      await self.onmessage({ data });
+    }).catch(() => this.dispatchEvent(new Event("error")));
+  }
+  terminate() { this.stopped = true; }
+}
+async function loadRuntime(Worker = ReviewWorker) {
+  const { Worker: original, confirm, setTimeout } = globalThis;
   const now = Date.now;
   try {
     Date.now = () => host.now();
-    globalThis.fetch = (...args) => host.fetch(...args);
+    globalThis.setTimeout = (...args) => host.startTimer(...args);
+    globalThis.Worker = Worker;
     globalThis.confirm = message => host.confirm(message);
-    return await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString("base64")}#nft-approval`);
+    return await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString("base64")}#nft-approval-${Worker?.name}`);
   } finally {
     Date.now = now;
-    globalThis.fetch = fetch;
+    globalThis.setTimeout = setTimeout;
+    if (original === undefined) delete globalThis.Worker;
+    else globalThis.Worker = original;
     if (confirm === undefined) delete globalThis.confirm;
     else globalThis.confirm = confirm;
   }
@@ -45,6 +90,15 @@ const decision = { status: "approved", revision: 1, target: expected };
 const abi = parseAbi(["function setApprovalForAll(address operator,bool approved)"]);
 
 function fixture(t, overrides = {}) {
+  host.workers = [];
+  host.mode = "normal";
+  t.after(() => {
+    host.mode = "normal";
+    for (const worker of host.workers) {
+      assert.equal(worker.stopped, true);
+      assert.equal(resolveObjectURL(worker.url), undefined);
+    }
+  });
   const manifest = {
     schemaVersion: 2, appModel: "standalone", mode: "mini-app", match: { bindings: [] },
     artifactId: release.artifactId, slug: release.slug, walletChains: [56],
@@ -65,10 +119,10 @@ function fixture(t, overrides = {}) {
     readContract: async (_, call) => { calls.push(["read", call]); return call.functionName === "pool" ? token : state.approved; },
     simulateContract: async (_, call) => { calls.push(["simulate", call]); },
     writeContract: async (_, call) => { calls.push(["write", call]); return hash; },
-    prepareContractWrite: async (chainId, address) => {
+    writeNftApproval: async (chainId, address, buildRequest) => {
       assert.equal(chainId, 56);
       assert.equal(address, owner);
-      return call => runtime.writeContract(chainId, call);
+      return runtime.writeContract(chainId, buildRequest());
     },
     sendTransaction: async (_, call) => { calls.push(["send", call]); return hash; },
     waitForTx: async (_, hash) => ({ hash, status: "success" }),
@@ -135,7 +189,7 @@ test("an App cannot replace the result of the review timeout race", async t => {
 test("replacing Promise constructor and then cannot expose review text or a wallet writer", async t => {
   const f = fixture(t);
   const { constructor, then } = Promise.prototype;
-  const prepare = f.runtime.prepareContractWrite;
+  const write = f.runtime.writeNftApproval;
   const exposed = [];
   function changeHooks() {
     Promise.prototype.constructor = function OtherPromise() {};
@@ -153,9 +207,9 @@ test("replacing Promise constructor and then cannot expose review text or a wall
       if (phase === "response") changeHooks();
       return response;
     };
-    f.runtime.prepareContractWrite = (...args) => {
+    f.runtime.writeNftApproval = (...args) => {
       if (phase === "wallet") changeHooks();
-      return prepare(...args);
+      return write(...args);
     };
     let error;
     try {
@@ -173,7 +227,7 @@ test("replacing Promise constructor and then cannot expose review text or a wall
     assert.equal(f.state.onChange, undefined);
   }
   f.state.response = () => Response.json(decision);
-  f.runtime.prepareContractWrite = prepare;
+  f.runtime.writeNftApproval = write;
   assert.equal(await f.sdk.setNftApprovalForAll(grant), hash);
 });
 
@@ -245,7 +299,8 @@ test("replacing structuredClone cannot downgrade standalone requests to bound Va
 
 test("a legacy two-argument writer is never used for NFT grants or revocations", async t => {
   const f = fixture(t);
-  delete f.runtime.prepareContractWrite;
+  delete f.runtime.writeNftApproval;
+  f.runtime.prepareContractWrite = async () => call => f.runtime.writeContract(56, call);
   for (const request of [grant, revoke]) {
     f.state.approved = !request.approved;
     await assert.rejects(f.sdk.setNftApprovalForAll(request), /writer-unavailable/);
@@ -256,9 +311,52 @@ test("a legacy two-argument writer is never used for NFT grants or revocations",
   assert.deepEqual(f.sent(), []);
 });
 
+test("a missing or blocked Worker, startup errors and synthetic permission messages never fall back to the page", async t => {
+  const f = fixture(t);
+  const missing = (await loadRuntime(null)).createFlapChainSdk(f.runtime, f.input);
+  await assert.rejects(missing.setNftApprovalForAll(grant), /decision-unavailable/);
+  assert.equal(await missing.isNftApprovedForAll(target), false);
+  for (const mode of ["blocked", "error", "post-error", "messageerror", "malformed", "synthetic"]) {
+    host.mode = mode;
+    for (const request of [grant, revoke]) {
+      f.state.approved = !request.approved;
+      await assert.rejects(f.sdk.setNftApprovalForAll(request), /decision-unavailable|not-approved/, mode);
+      assert.equal(f.state.onChange, undefined);
+    }
+  }
+  assert.equal(globalThis.fetch.mock.callCount(), 0);
+  assert.equal(f.calls.some(([op]) => op === "fetch"), false);
+  assert.deepEqual(f.sent(), []);
+  host.mode = "normal";
+  assert.equal(await f.sdk.setNftApprovalForAll(revoke), hash);
+});
+
+test("the adapter gets a single frozen request and cannot reuse a retained builder", async t => {
+  const f = fixture(t);
+  let retained;
+  f.runtime.writeNftApproval = async (chainId, account, build) => {
+    retained = build;
+    const call = build();
+    assert.equal(account, owner);
+    assert.equal(call.address, token);
+    assert.deepEqual(call.args, [operator, true]);
+    for (const value of [call, call.args, call.abi, call.abi[1], call.abi[1].inputs, call.abi[1].inputs[0]]) {
+      assert(Object.isFrozen(value));
+    }
+    assert.throws(build, /writer-unavailable/);
+    return f.runtime.writeContract(chainId, call);
+  };
+  assert.equal(await f.sdk.setNftApprovalForAll(grant), hash);
+  assert.throws(retained, /writer-unavailable/);
+  f.runtime.writeNftApproval = async (_chain, _account, build) => { retained = build; return hash; };
+  await assert.rejects(f.sdk.setNftApprovalForAll(grant), /writer-unavailable/);
+  assert.throws(retained, /writer-unavailable/);
+  assert.equal(f.sent().length, 1);
+});
+
 test("the SDK checks the release, wallet and deadline after acquiring the wallet client", async t => {
   const f = fixture(t);
-  const prepare = f.runtime.prepareContractWrite;
+  const write = f.runtime.writeNftApproval;
   const clock = Date.now();
   let now = clock;
   t.mock.method(host, "now", () => now);
@@ -267,19 +365,19 @@ test("the SDK checks the release, wallet and deadline after acquiring the wallet
     [() => { f.state.onChange(); }, /context-changed/],
     [() => { now += 10_000; }, /decision-timeout/],
   ]) {
-    f.runtime.prepareContractWrite = async (...args) => {
-      const submit = await prepare(...args);
+    f.runtime.writeNftApproval = async (...args) => {
+      await Promise.resolve();
       change();
-      return submit;
+      return write(...args);
     };
     await assert.rejects(f.sdk.setNftApprovalForAll(grant), error);
     assert.equal(f.state.onChange, undefined);
     f.input.releaseContext.version = release.version;
   }
-  f.runtime.prepareContractWrite = async () => undefined;
+  f.runtime.writeNftApproval = async () => undefined;
   await assert.rejects(f.sdk.setNftApprovalForAll(grant), /writer-unavailable/);
   assert.deepEqual(f.sent(), []);
-  f.runtime.prepareContractWrite = prepare;
+  f.runtime.writeNftApproval = write;
   assert.equal(await f.sdk.setNftApprovalForAll(grant), hash);
 });
 
@@ -403,14 +501,36 @@ test("redirects, offline, upstream errors, malformed and oversized streamed bodi
     await assert.rejects(f.sdk.setNftApprovalForAll(grant));
   }
   const nativeSetTimeout = globalThis.setTimeout;
-  t.mock.method(globalThis, "setTimeout", (fn, delay) => {
+  t.mock.method(host, "startTimer", (fn, delay) => {
     assert.equal(delay, 10_000);
     return nativeSetTimeout(fn, 1);
   });
   f.state.response = () => new Promise(() => {});
   await assert.rejects(f.sdk.setNftApprovalForAll(grant), /timeout/);
-  assert(f.calls.at(-1)[2].signal.aborted);
+  assert.equal(host.workers.at(-1).stopped, true);
   assert.deepEqual(f.sent(), []);
+});
+
+test("the Worker enforces the 8 KiB limit across chunks and decodes UTF-8 strictly", async t => {
+  const f = fixture(t);
+  const body = new TextEncoder().encode(JSON.stringify(decision));
+  const prefix = new Uint8Array(8192 - body.length).fill(32);
+  function stream(...chunks) {
+    return new Response(new ReadableStream({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(chunk);
+        controller.close();
+      },
+    }), { headers: { "Content-Type": "application/json" } });
+  }
+  f.state.response = () => stream(prefix, body, Uint8Array.of(32));
+  await assert.rejects(f.sdk.setNftApprovalForAll(grant), /not-approved/);
+  f.state.response = () => stream(body, Uint8Array.of(0xc3));
+  await assert.rejects(f.sdk.setNftApprovalForAll(grant), /not-approved/);
+  assert.deepEqual(f.sent(), []);
+  f.state.response = () => stream(prefix, body.subarray(0, 8), body.subarray(8));
+  assert.equal(await f.sdk.setNftApprovalForAll(grant), hash);
+  assert.equal(f.sent().length, 1);
 });
 
 test("live decisions are checked after simulation on every attempt, including after a prior approval", async t => {
@@ -418,12 +538,13 @@ test("live decisions are checked after simulation on every attempt, including af
   assert.equal(await f.sdk.setNftApprovalForAll(grant), hash);
   assert.deepEqual(f.calls.map(([key]) => key), ["code", "code", "read", "confirm", "simulate", "fetch", "write"]);
   const [, url, options] = f.calls[5];
+  assert.deepEqual(host.workers[0].input, { target: expected, approved: true });
   assert.equal(url.origin + url.pathname, "https://workbench.utter.cash/api/runtime/approval");
   assert.equal(url.searchParams.size, Object.keys(expected).length);
   assert.deepEqual(Object.fromEntries(url.searchParams), Object.fromEntries(Object.entries(expected).map(([key, value]) => [key, String(value)])));
   assert(!String(url).includes(owner));
-  assert.deepEqual({ ...options, signal: undefined }, {
-    method: "GET", cache: "no-store", redirect: "error", credentials: "omit", referrerPolicy: "no-referrer", signal: undefined,
+  assert.deepEqual({ ...options }, {
+    method: "GET", cache: "no-store", redirect: "error", credentials: "omit", referrerPolicy: "no-referrer",
   });
   const call = f.sent()[0][1];
   assert.deepEqual(call, f.calls[4][1]);
@@ -487,13 +608,13 @@ test("code, on-chain state, simulation, signing and late account checks fail clo
   await assert.rejects(f.sdk.setNftApprovalForAll(grant), /reverted/);
   assert(!f.calls.some(([method]) => method === "fetch"));
   f.runtime.simulateContract = saved.simulateContract;
-  f.runtime.prepareContractWrite = async () => {
+  f.runtime.writeNftApproval = async (...args) => {
     f.account.address = operator;
-    return call => saved.writeContract(56, call);
+    return saved.writeNftApproval(...args);
   };
   await assert.rejects(f.sdk.setNftApprovalForAll(grant), /changed/);
   f.account.address = owner;
-  f.runtime.prepareContractWrite = saved.prepareContractWrite;
+  f.runtime.writeNftApproval = saved.writeNftApproval;
   f.runtime.writeContract = async () => { throw new Error("user rejected"); };
   await assert.rejects(f.sdk.setNftApprovalForAll(grant), /user rejected/);
   assert.deepEqual(f.sent(), []);

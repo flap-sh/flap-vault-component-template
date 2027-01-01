@@ -1,5 +1,6 @@
 import { isAddress, parseAbi } from "viem";
 import type { createAppWalletContracts } from "./appWalletContracts";
+import { startReview } from "./appNftReview";
 import { cloneWalletInput } from "./appWalletPolicy.mjs";
 import type { FlapChainSdk, FlapWalletRuntime } from "./flapChainRuntime";
 import { isStandaloneMiniApp } from "./miniApp";
@@ -26,31 +27,23 @@ const ABI = parseAbi([
   "function isApprovedForAll(address account,address operator) view returns (bool)",
   "function setApprovalForAll(address operator,bool approved)",
 ]);
-const APPROVAL_URL = "https://workbench.utter.cash/api/runtime/approval";
-const MAX_BYTES = 8 * 1024;
-const TIMEOUT_MS = 10_000;
-
-// The host imports this module before evaluating any App. Keep the host's
-// transport and confirmation private, even across subsequent App mounts.
-const fetchDecision = typeof globalThis.fetch === "function" ? globalThis.fetch.bind(globalThis) : undefined;
+// Keep host validation and confirmation private across App mounts.
 const confirmGrant = typeof globalThis.confirm === "function" ? globalThis.confirm.bind(globalThis) : undefined;
-const parseDecision = JSON.parse;
-const now = Date.now;
-// Retain the actual methods, too. Fetch responses and newly constructed
-// decoders still share their prototypes with the App.
 const { apply, ownKeys } = Reflect;
-const { defineProperties, getPrototypeOf, getOwnPropertyDescriptor, hasOwn, keys: objectKeys, prototype: objectPrototype } = Object;
-const isSafeInteger = Number.isSafeInteger;
+const { defineProperties, freeze, getPrototypeOf, getOwnPropertyDescriptor, hasOwn, keys: objectKeys, prototype: objectPrototype } = Object;
 const DecisionPromise = Promise;
 const promisePrototype = DecisionPromise.prototype;
 const then = promisePrototype.then;
-const DecisionDecoder = globalThis.TextDecoder;
-const decode = DecisionDecoder?.prototype.decode;
-const getBody = globalThis.Response && getOwnPropertyDescriptor(Response.prototype, "body")?.get;
-const getReader = globalThis.ReadableStream?.prototype.getReader;
-const readChunk = globalThis.ReadableStreamDefaultReader?.prototype.read;
-const releaseLock = globalThis.ReadableStreamDefaultReader?.prototype.releaseLock;
-const canReadStream = [getReader, readChunk, releaseLock, decode].every(method => typeof method === "function");
+const functionPrototype = Function.prototype;
+
+// Simulations and wallet calls share the fixed ABI, never an App-owned object.
+for (const method of ABI) {
+  for (const field of [...method.inputs, ...method.outputs]) freeze(field);
+  freeze(method.inputs);
+  freeze(method.outputs);
+  freeze(method);
+}
+freeze(ABI);
 
 function requireRule(ok: unknown, reason: string): asserts ok {
   if (!ok) throw new Error(`app-wallet/erc1155-${reason}`);
@@ -58,7 +51,7 @@ function requireRule(ok: unknown, reason: string): asserts ok {
 
 function requireTrustedPromises() {
   // Inspect descriptors without invoking a replacement getter.
-  requireRule(!hasOwn(objectPrototype, "then")
+  requireRule(!hasOwn(objectPrototype, "then") && !hasOwn(functionPrototype, "then")
     && getOwnPropertyDescriptor(promisePrototype, "constructor")?.value === DecisionPromise
     && getOwnPropertyDescriptor(promisePrototype, "then")?.value === then, "decision-unavailable");
 }
@@ -114,74 +107,6 @@ function matchesTarget(value: unknown, target: ApprovalTarget) {
   return true;
 }
 
-async function readDecision(response: Response, validate: (text: string) => void): Promise<void> {
-  requireTrustedPromises();
-  requireRule(getBody && canReadStream
-    && response.status === 200 && !response.redirected
-    && response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() === "application/json"
-    && Number(response.headers.get("content-length")) <= MAX_BYTES, "decision-unavailable");
-  const body = apply(getBody, response, []) as Response["body"];
-  requireRule(body, "decision-unavailable");
-  const decoder = new DecisionDecoder("utf-8", { fatal: true });
-  const reader = apply(getReader, body, []);
-  let bytes = 0;
-  let text = "";
-  try {
-    for (;;) {
-      const chunk = await hostResult(apply(readChunk, reader, []));
-      requireTrustedPromises();
-      if (chunk.done) break;
-      bytes += chunk.value.byteLength;
-      requireRule(bytes <= MAX_BYTES, "decision-too-large");
-      text += apply(decode, decoder, [chunk.value, { stream: true }]);
-    }
-    // Neither the review text nor its parsed object goes through a promise.
-    validate(text + apply(decode, decoder, []));
-  } finally {
-    apply(releaseLock, reader, []);
-  }
-}
-
-async function checkDecision(target: ApprovalTarget, approved: boolean) {
-  requireTrustedPromises();
-  requireRule(fetchDecision, "decision-unavailable");
-  const query = new URLSearchParams();
-  const keys = objectKeys(target) as (keyof ApprovalTarget)[];
-  for (let i = 0; i < keys.length; i++) {
-    const key = keys[i];
-    query.set(key, String(target[key]));
-  }
-  const controller = new AbortController();
-  const deadline = now() + TIMEOUT_MS;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let verified = false;
-  const load = async () => {
-    const response = await hostResult(fetchDecision(`${APPROVAL_URL}?${query}`, {
-      method: "GET", cache: "no-store", redirect: "error", credentials: "omit",
-      referrerPolicy: "no-referrer", signal: controller.signal,
-    }));
-    await hostResult(readDecision(response, text => {
-      const result: unknown = parseDecision(text);
-      verified = exactKeys(result, ["status", "revision", "target"])
-        && typeof result.revision === "number" && isSafeInteger(result.revision) && result.revision > 0
-        && matchesTarget(result.target, target)
-        && (result.status === "approved" || (!approved && (result.status === "revoked" || result.status === "expired")));
-    }));
-  };
-  try {
-    await hostResult(new DecisionPromise<void>((resolve, reject) => {
-      timer = setTimeout(() => reject(new Error("app-wallet/erc1155-decision-timeout")), TIMEOUT_MS);
-      apply(then, load(), [resolve, reject]);
-    }));
-    requireTrustedPromises();
-    requireRule(verified && now() < deadline, "not-approved");
-    return deadline;
-  } finally {
-    clearTimeout(timer);
-    controller.abort();
-  }
-}
-
 // Never resolve risk copy via an App's i18n dictionary.
 function confirmApproval(locale: string, chain: string, { contractId, token, operator }: ApprovalTarget) {
   const pair = `${chain} (56)\nNFT: ${token}\n${contractId}: ${operator}`;
@@ -235,6 +160,7 @@ export function createNftApprovalSdk({
       requireRule(scope.active && !scope.nftApprovalBusy, "unavailable");
       scope.nftApprovalBusy = true;
       let stopWatching: (() => void) | undefined;
+      let canBuild = false;
       try {
         const revision = scope.revision;
         const account = writeAccount();
@@ -246,7 +172,7 @@ export function createNftApprovalSdk({
         // A final account snapshot cannot detect a change away and back while
         // a request is pending. Subscribe before the first asynchronous step.
         requireRule(typeof runtime.watchAccount === "function", "account-observation-unavailable");
-        requireRule(typeof runtime.prepareContractWrite === "function", "writer-unavailable");
+        requireRule(typeof runtime.writeNftApproval === "function", "writer-unavailable");
         const unsubscribe = runtime.watchAccount(() => { walletChanged = true; });
         requireRule(typeof unsubscribe === "function", "account-observation-unavailable");
         stopWatching = unsubscribe;
@@ -263,23 +189,34 @@ export function createNftApprovalSdk({
         assertActive();
         if (approved) confirmApproval(locale, chainName, target);
         assertActive();
-        const call = () => ({
-          account, address: target.token, abi: ABI, functionName: "setApprovalForAll",
-          args: [target.operator, approved], value: 0n,
-        });
+        const call = () => {
+          const args = [target.operator, approved];
+          freeze(args);
+          return freeze({ account, address: target.token, abi: ABI, functionName: "setApprovalForAll", args, value: 0n });
+        };
         // ERC-1155 has no boolean return. A reverted simulation rejects.
         await hostResult(runtime.simulateContract(chainId, call()));
         assertActive();
-        const deadline = await hostResult(checkDecision(target, approved));
+        const review = startReview(target, approved);
+        await hostResult(review.ready);
+        review.assertApproved();
         assertActive();
-        // Acquire the wallet first. Only hand over the call after the SDK has
-        // rechecked the context, independent of optional adapter callbacks.
-        const submit = await hostResult(runtime.prepareContractWrite(chainId, account));
-        requireRule(typeof submit === "function", "writer-unavailable");
-        assertActive();
-        requireRule(now() < deadline, "decision-timeout");
-        return await hostResult(submit(call()));
+        // The bridge acquires the wallet before requesting this exact call.
+        // Never resolve a promise with a reusable wallet writer.
+        let built = false;
+        canBuild = true;
+        const hash = await hostResult(runtime.writeNftApproval(chainId, account, () => {
+          requireRule(canBuild, "writer-unavailable");
+          canBuild = false;
+          assertActive();
+          review.assertApproved();
+          built = true;
+          return call();
+        }));
+        requireRule(built, "writer-unavailable");
+        return hash;
       } finally {
+        canBuild = false;
         scope.nftApprovalBusy = false;
         stopWatching?.();
       }

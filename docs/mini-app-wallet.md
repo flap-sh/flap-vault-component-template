@@ -205,25 +205,31 @@ Portal release to the Runtime. Stable 0.1.56 does not support this feature.
 The raw `setApprovalForAll` restriction applies to standalone Apps. Bound
 Vaults retain their existing contract target and selector checks.
 
-Hosts must import the Runtime before evaluating any App modules. It captures
-the host's wallet snapshot, transport, decoding, validation and confirmation
-functions at import time. The Runtime validates the response inside the
-stream reader and keeps the decision private to the request. It uses
-private promises with fixed `constructor` and `then` properties. If it detects
-changes to either property on `Promise.prototype`, or a `then` property on
-`Object.prototype`, it blocks the write. These checks leave host globals
-unchanged.
+Hosts must import the Runtime before evaluating any App modules. Each write
+starts a dedicated Worker from a fixed script prepared at import time. The
+Worker fetches the current Workbench decision, reads at most 8 KiB of UTF-8
+JSON and compares the entire target. It receives no wallet address. Only a
+boolean returns to the host, so App code cannot access the review stream or
+parsed decision through the page's prototypes.
+
+The host's Content Security Policy must allow `blob:` in `worker-src` and
+`https://workbench.utter.cash` in `connect-src`. Missing Worker support,
+startup failure, a synthetic message or an expired 10-second deadline blocks
+the write. There is no fallback to a page-side request. The Runtime also
+rejects changes to the shared Promise constructor or `then` method and
+inherited `then` hooks on the Object and Function prototypes.
 
 The built-in Wagmi bridge supports both grants and revocations. Custom wallet
 adapters must return native promises and provide both capabilities.
 
 - `watchAccount(onChange)` reports every account or network change, even when
   the wallet immediately switches back. It must return an unsubscribe function.
-- `prepareContractWrite(chainId, account)` awaits wallet acquisition, verifies
-  the chain and account, then returns a function that immediately forwards
-  the request to that client. Finish all asynchronous preparation before
-  returning the function. The Runtime rechecks the release, wallet and review
-  deadline before passing the request to it.
+- `writeNftApproval(chainId, account, buildRequest)` acquires the wallet and
+  verifies its chain and account. After all asynchronous preparation, call
+  `client.writeContract(buildRequest())` directly and return the transaction
+  hash. The one-use builder rechecks the release, wallet and review deadline
+  before returning the fixed, frozen request. Keep the wallet client and
+  write function inside the adapter.
 
 Without either capability, the Runtime rejects grants and revocations before
 prompting. Reads and ordinary `writeContract` operations keep their existing

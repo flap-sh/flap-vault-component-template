@@ -80,9 +80,9 @@ export interface FlapWalletRuntime {
   readContract(chainId: number, request: ContractReadRequest): Promise<unknown>;
   simulateContract(chainId: number, request: ContractWriteRequest & { account: Address }): Promise<unknown>;
   writeContract(chainId: number, request: ContractWriteRequest & { account: Address }): Promise<Address>;
-  /** Required for ERC-1155 writes. Acquire the wallet here. The returned function
-   * must hand the request directly to that wallet without another async step. */
-  prepareContractWrite?(chainId: number, account: Address): Promise<(request: ContractWriteRequest & { account: Address }) => Promise<Address>>;
+  /** Required for ERC-1155 writes. Acquire the wallet, then synchronously pass
+   * buildRequest() directly to it once. Resolve only with the transaction hash. */
+  writeNftApproval?(chainId: number, account: Address, buildRequest: () => ContractWriteRequest & { account: Address }): Promise<Address>;
   sendTransaction(chainId: number, request: FlapSendTransactionRequest & { account: Address }): Promise<Address>;
   waitForTx(chainId: number, hash: Address): Promise<FlapTransactionReceipt>;
   getCode(chainId: number, address: Address): Promise<`0x${string}` | undefined>;
