@@ -33,7 +33,7 @@ try {
  const entry=`import * as React from "react";
 import {createRoot} from "react-dom/client";
 import {VaultRuntimeProvider} from ${JSON.stringify(providerEntrypoint)};
-import {useFlapWalletRuntime} from ${JSON.stringify(walletRuntimeEntrypoint)};
+import {useFlapWalletRuntime,prepareFlapWalletSession} from ${JSON.stringify(walletRuntimeEntrypoint)};
 import {useFlapSdk} from ${JSON.stringify(sdkEntrypoint)};
 import {MiniAppRuntimeProvider,useMiniAppSdk} from ${JSON.stringify(miniAppEntrypoint)};
 import {IpfsImage} from ${JSON.stringify(imageEntrypoint)};
@@ -52,7 +52,8 @@ globalThis.hostManifest=manifest;
 let context={chainId:56,factoryAddress:a(1),vaultAddress:a(2),tokenAddress:a(3),host:{taxInfo:{quoteToken:a(4)}}};
 globalThis.hostContext=context;
 const i18n={en:{}};
-function Probe(){globalThis.sdk=useFlapSdk();globalThis.walletRuntime=useFlapWalletRuntime({connect:()=>{}});React.useEffect(()=>{globalThis.providerRenders=(globalThis.providerRenders||0)+1;});return globalThis.ipfsProps?React.createElement('div',{id:'ipfs-content'},React.createElement(IpfsText,{cid:ipfsProps.textCid,...ipfsProps.textOverrides}),React.createElement(IpfsImage,{cid:ipfsProps.imageCid,alt:'post',...ipfsProps.imageOverrides})):null;}
+globalThis.prepareWallet=()=>prepareFlapWalletSession(globalThis.walletConfig);
+function Probe(){globalThis.sdk=useFlapSdk();globalThis.walletRuntime=useFlapWalletRuntime({connect:()=>{},walletSession:env.walletSession});React.useEffect(()=>{globalThis.providerRenders=(globalThis.providerRenders||0)+1;});return globalThis.ipfsProps?React.createElement('div',{id:'ipfs-content'},React.createElement(IpfsText,{cid:ipfsProps.textCid,...ipfsProps.textOverrides}),React.createElement(IpfsImage,{cid:ipfsProps.imageCid,alt:'post',...ipfsProps.imageOverrides})):null;}
 const root=createRoot(document.getElementById('root'));
 globalThis.renderProvider=(nextContext=context)=>{context=nextContext;globalThis.hostContext=context;root.render(React.createElement(VaultRuntimeProvider,{manifest,i18n,runtimeContext:context},React.createElement(Probe)));};
 globalThis.rerenderProvider=async(nextContext=context)=>{const before=globalThis.providerRenders;renderProvider(nextContext);while(globalThis.providerRenders===before)await new Promise(requestAnimationFrame);};
@@ -387,17 +388,24 @@ globalThis.renderMiniApp = async (endpoints, props) => {
 };
 globalThis.renderProvider();`;
  const wagmi=`export const useAccount=()=>({address:globalThis.env.state.user,isConnected:true});
-const config={chains:[{id:56,name:"BNB"}]}; export const useConfig=()=>config;
+const config=globalThis.walletConfig={chains:[{id:56,name:"BNB"}]}; export const useConfig=()=>config;
 export const useChainId=()=>globalThis.env.state.chain;
 const connect=()=>{};const connectors=[];const disconnect=()=>{};const switchChainAsync=async()=>{};
 export const useConnect=()=>({connect,connectors});export const useDisconnect=()=>({disconnect});
 export const useSwitchChain=()=>({switchChainAsync,isPending:false});
 export const usePublicClient=()=>globalThis.env.client;export const useWalletClient=()=>({data:globalThis.env.walletClient});
 export const useBalance=()=>({data:undefined});`;
- const wagmiActions=`export const getAccount=()=>({address:globalThis.env.state.user,chainId:globalThis.env.state.chain,isConnected:true});
-export const watchAccount=(_config,{onChange})=>{globalThis.env.accountChanged=onChange;return()=>{delete globalThis.env.accountChanged;}};
+ const wagmiActions=`export const getAccount=()=>({address:globalThis.env.state.user,chainId:globalThis.env.state.chain,isConnected:true,status:globalThis.env.status??"connected",connector:globalThis.env.connector});
+const watchers=new Set();
+export const watchAccount=(_config,{onChange})=>{
+ const env=globalThis.env;
+ env.accountChanged=()=>{for(const event of [...watchers])event();};
+ env.watchers=watchers;
+ watchers.add(onChange);
+ return()=>{watchers.delete(onChange);};
+};
 export const getPublicClient=(_config,{chainId})=>globalThis.env.clients[chainId];
-export const getWalletClient=async()=>{await globalThis.env.waitForWallet?.();return globalThis.env.walletClient;};
+export const getWalletClient=async()=>{globalThis.env.acquisitions=(globalThis.env.acquisitions??0)+1;await globalThis.env.waitForWallet?.();return globalThis.env.walletClient;};
 export const switchChain=async()=>{};export const disconnect=()=>{};`;
  await build({absWorkingDir:ROOT,nodePaths:[path.join(ROOT,'node_modules')],stdin:{contents:entry,resolveDir:ROOT,sourcefile:'provider-harness.tsx',loader:'tsx'},outfile:path.join(tmp,'app.js'),bundle:true,format:'esm',platform:'browser',jsx:'automatic',plugins:[{name:'provider-fixtures',setup(b){b.onResolve({filter:/^wagmi(?:\/actions)?$/},({path})=>({path,namespace:'fixture'}));b.onResolve({filter:/^@\/src\/ui$/},()=>({path:'ui',namespace:'fixture'}));b.onLoad({filter:/.*/,namespace:'fixture'},({path})=>({contents:path==='wagmi'?wagmi:path==='wagmi/actions'?wagmiActions:'export const Alert=()=>null;',loader:'js'}));}}]});
  server=createServer(async(req,res)=>{res.setHeader('Content-Type',req.url==='/app.js'?'text/javascript':'text/html');res.end(req.url==='/app.js'?await readFile(path.join(tmp,'app.js')):'<div id="root"></div><div id="mini-app-root"></div><script type="module" src="/app.js"></script>');});
@@ -852,12 +860,42 @@ export const switchChain=async()=>{};export const disconnect=()=>{};`;
    const owner = "0x" + "9".repeat(40);
    const session = { address: owner, isConnected: true };
    const sent = [];
+   const failures = {};
    env.state.user = owner;
    env.state.chain = 56;
+   env.connector = { uid: "connected" };
+   let bridgeWrites = 0;
+   let bridgeTest = false;
    env.walletClient = {
      account: { address: owner }, chain: { id: 56 },
-     writeContract: async ({ address, args }) => { sent.push([address, ...args]); return "0x" + "4".repeat(64); },
+     writeContract: async ({ address, args }) => {
+       if (bridgeTest) bridgeWrites++;
+       else sent.push([address, ...args]);
+       return "0x" + "4".repeat(64);
+     },
+     sendTransaction: async () => { bridgeWrites++; return "0x" + "4".repeat(64); },
    };
+   const legacy = walletRuntime;
+   const failure = async fn => {
+     try { await fn(); return "sent"; } catch (error) { return error.message; }
+   };
+   // Prepare in the trusted host phase. Observe changes *during* acquisition.
+   env.status = "reconnecting";
+   failures.reconnecting = await failure(prepareWallet);
+   delete env.status;
+   env.waitForWallet = async () => {
+     for (const chainId of [97, 56]) { env.state.chain = chainId; env.accountChanged(); }
+   };
+   failures.walletAcquisition = await failure(prepareWallet);
+   env.waitForWallet = async () => { env.connector = { uid: "other" }; };
+   failures.connector = await failure(prepareWallet);
+   delete env.waitForWallet;
+   env.walletSession = null;
+   await rerenderProvider();
+   const unbound = walletRuntime;
+   env.walletSession = await prepareWallet();
+   await rerenderProvider();
+   const acquiredBeforeApp = env.acquisitions;
    const runtime = { ...walletRuntime, getCode: async () => "0x60", readContract: async () => false, simulateContract: async () => {} };
    const render = (props = {}) => renderMiniApp(undefined, { manifest, releaseContext, runtime, session, ...props });
    const request = () => miniAppSdk.forChain(56).setNftApprovalForAll({ contractId, token, approved: true })
@@ -866,12 +904,11 @@ export const switchChain=async()=>{};export const disconnect=()=>{};`;
    let ambientCalls = 0;
    window.confirm = () => { ambientCalls++; return false; };
    window.fetch = async () => { ambientCalls++; throw new Error("Unexpected ambient fetch"); };
-   const failures = {};
    for (const [key, props] of Object.entries({
      preview: { releaseContext: { preview: true } }, legacy: { releaseContext: undefined },
      otherWallet: { session: { ...session, address: operator } },
      noWatcher: { runtime: { ...runtime, watchAccount: undefined } },
-     legacyWriter: { runtime: { ...runtime, writeNftApproval: undefined } },
+     legacyWriter: { runtime: legacy }, unbound: { runtime: unbound },
    })) {
      await render(props);
      miniAppSdk.context.releaseContext = releaseContext;
@@ -955,35 +992,33 @@ export const switchChain=async()=>{};export const disconnect=()=>{};`;
      delete globalThis.waitForDecision;
    }
    const success = await request();
-   // Test the host bridge separately from the SDK's prototype integrity
-   // checks. Promise resolution must never expose a wallet writer.
-   const originalThen = Object.getOwnPropertyDescriptor(Function.prototype, "then");
-   const originalClient = env.walletClient;
+   // Observe native Promise resolution throughout the actual bridge calls.
+   // The client and writers must never appear there, even with transient hooks.
    let writerLookups = 0;
-   let bridgeWrites = 0;
+   let clientLookups = 0;
+   const build = () => ({ account: owner, address: token, functionName: "setApprovalForAll", args: [operator, true], value: 0n });
    try {
-     env.walletClient = { ...originalClient, writeContract: async () => { bridgeWrites++; return "0x" + "4".repeat(64); } };
+     bridgeTest = true;
      Object.defineProperty(Function.prototype, "then", {
        configurable: true, get() { writerLookups++; return undefined; },
      });
-     await walletRuntime.writeNftApproval(56, owner, () => ({
-       account: owner, address: token, functionName: "setApprovalForAll", args: [operator, true], value: 0n,
-     }));
+     Object.defineProperty(Object.prototype, "then", {
+       configurable: true, get() {
+         if (this === env.walletClient || this === env.connector) {
+           clientLookups++;
+           delete Object.prototype.then;
+         }
+       },
+     });
+     await runtime.writeNftApproval(56, owner, build);
+     await runtime.writeContract(56, build());
+     await runtime.sendTransaction(56, { account: owner, to: token, data: "0x" });
    } finally {
-     env.walletClient = originalClient;
-     if (originalThen) Object.defineProperty(Function.prototype, "then", originalThen);
-     else delete Function.prototype.then;
+     delete Function.prototype.then;
+     delete Object.prototype.then;
+     bridgeTest = false;
    }
-   // Change away and back after the decision, while Wagmi is acquiring the client.
-   env.waitForWallet = async () => {
-     for (const chainId of [97, 56]) {
-       env.state.chain = chainId;
-       env.accountChanged();
-     }
-   };
-   failures.walletAcquisition = await request();
-   delete env.waitForWallet;
-   for (const key of ["manifest", "release", "chain", "account", "walletEvent", "duplicate", "unmount"]) {
+   for (const key of ["manifest", "release", "chain", "account", "duplicate", "unmount"]) {
      const entered = Promise.withResolvers();
      const gate = Promise.withResolvers();
      globalThis.waitForDecision = () => { entered.resolve(); return gate.promise; };
@@ -993,19 +1028,22 @@ export const switchChain=async()=>{};export const disconnect=()=>{};`;
      if (key === "release") await render({ releaseContext: { ...releaseContext, version: "v2" } });
      if (key === "chain") { env.state.chain = 97; await render(); env.state.chain = 56; }
      if (key === "account") { env.state.user = operator; await render({ session: { ...session, address: operator } }); env.state.user = owner; }
-     if (key === "walletEvent") {
-       for (const chainId of [97, 56]) {
-         env.state.chain = chainId;
-         env.accountChanged();
-       }
-     }
      if (key === "unmount") unmountMiniApp();
      else await render();
      if (key === "duplicate") failures.duplicate = await request();
      gate.resolve();
      failures[key === "duplicate" ? "first" : key] = await pending;
    }
-   return { hidden, failures, success, sent, token, operator, ambientCalls, chunks, buffers, decisions, writerLookups, bridgeWrites };
+   // A session must stay invalid even if the same account reconnects.
+   env.accountChanged();
+   failures.walletEvent = await failure(() => runtime.writeNftApproval(56, owner, build));
+   failures.expiredWrite = await failure(() => runtime.writeContract(56, build()));
+   failures.expiredSend = await failure(() => runtime.sendTransaction(56, { account: owner, to: token, data: "0x" }));
+   env.walletSession.dispose();
+   env.walletSession.dispose();
+   return { hidden, failures, success, sent, token, operator, ambientCalls, chunks, buffers, decisions, writerLookups,
+     bridgeWrites, clientLookups, lateAcquisitions: env.acquisitions - acquiredBeforeApp, watchers: env.watchers.size };
+
  });
  assert(approval.hidden);
  assert.equal(approval.ambientCalls, 0);
@@ -1013,12 +1051,18 @@ export const switchChain=async()=>{};export const disconnect=()=>{};`;
  assert.equal(approval.buffers, 0);
  assert.equal(approval.decisions, 0);
  assert.equal(approval.writerLookups, 0);
- assert.equal(approval.bridgeWrites, 1);
- assert.equal(reviewRequests, 11);
+ assert.equal(approval.clientLookups, 0);
+ assert.equal(approval.lateAcquisitions, 0);
+ assert.equal(approval.watchers, 0);
+ assert.equal(approval.bridgeWrites, 3);
+ assert.equal(reviewRequests, 9);
  assert.match(approval.failures.promiseHooks, /decision-unavailable/);
  assert.match(approval.failures.noWatcher, /account-observation-unavailable/);
  assert.match(approval.failures.legacyWriter, /writer-unavailable/);
- assert.match(approval.failures.walletAcquisition, /context-changed/);
+ assert.match(approval.failures.walletAcquisition, /session-changed/);
+ assert.match(approval.failures.connector, /session-changed/);
+ assert.match(approval.failures.reconnecting, /session-unavailable/);
+ for (const key of ["walletEvent", "expiredWrite", "expiredSend"]) assert.match(approval.failures[key], /session-unavailable/);
  assert.match(approval.failures.revoked, /not-approved/);
  assert.equal(approval.success, "sent");
  assert.equal(approval.failures.first, "sent");

@@ -219,21 +219,48 @@ the write. There is no fallback to a page-side request. The Runtime also
 rejects changes to the shared Promise constructor or `then` method and
 inherited `then` hooks on the Object and Function prototypes.
 
-The built-in Wagmi bridge supports both grants and revocations. Custom wallet
-adapters must return native promises and provide both capabilities.
+#### Host wallet preparation
+
+For a package declaring `erc1155Approval`, prepare the wallet in a clean
+host document. Wait for Wagmi's `connected` status and the target chain, then
+**await `prepareFlapWalletSession(config)` before importing any artifact**.
+Both this helper and `useFlapWalletRuntime` are host-only exports from
+`@flapsdk/vault-runtime/host`. Use the same Wagmi config for both.
+Top-level App code runs on import, so preparing during the first render of
+the App is too late. Never prepare on a page where an earlier App has run.
+
+Pass the resulting opaque handle as `walletSession` to
+`useFlapWalletRuntime({ connect, walletSession })`. Keep it out of App props
+and context. Pass `null` for guests or a failed preflight. Dispose the handle
+on teardown, including cancelled loads. Changes to the account, connector or
+chain permanently invalidate the session, even if the user switches back.
+Handle connection, sign-in, disconnection and network changes in trusted host
+UI. Start a fresh document before preparing another session. Never replay a
+pending transaction.
+
+Wagmi can resolve internal promises with raw providers and clients. In a
+prepared session, all contract writes and transfers use the bound client
+synchronously. No App-triggered write can refresh that client. Apps with the
+approval declaration cannot fall back to legacy writes. Other Apps and bound
+Vaults can continue to omit `walletSession`. These precautions cover SDK
+wallet operations. They do not isolate unrelated host integrations from
+untrusted JavaScript in the same document.
+
+Custom wallet adapters must return native promises and provide both capabilities.
 
 - `watchAccount(onChange)` reports every account or network change, even when
   the wallet immediately switches back. It must return an unsubscribe function.
-- `writeNftApproval(chainId, account, buildRequest)` acquires the wallet and
-  verifies its chain and account. After all asynchronous preparation, call
+- `writeNftApproval(chainId, account, buildRequest)` uses a wallet prepared
+  before App import or held in an isolated host. Verify the session and call
   `client.writeContract(buildRequest())` directly and return the transaction
   hash. The one-use builder rechecks the release, wallet and review deadline
   before returning the fixed, frozen request. Keep the wallet client and
   write function inside the adapter.
 
 Without either capability, the Runtime rejects grants and revocations before
-prompting. Reads and ordinary `writeContract` operations keep their existing
-adapter requirements.
+prompting. State reads remain available.
+
+#### App declaration
 
 Declare one fixed market proxy and one NFT proxy for the entire package.
 Replace the address placeholders with the audited proxies and keep the existing

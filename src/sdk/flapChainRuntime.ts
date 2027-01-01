@@ -1,6 +1,6 @@
 import { isAddress, isHex, decodeFunctionData, encodeFunctionData, parseAbi, type TransactionReceipt } from "viem";
 import { createAppWalletContracts } from "./appWalletContracts";
-import { cloneWalletInput, SET_APPROVAL_FOR_ALL_SELECTOR } from "./appWalletPolicy.mjs";
+import { cloneWalletInput, hasAppErc1155Approval, SET_APPROVAL_FOR_ALL_SELECTOR } from "./appWalletPolicy.mjs";
 import { createNftApprovalSdk, type FlapNftApprovalRequest, type FlapNftApprovalTarget, type ReleaseContext } from "./appNftApproval";
 import { erc20Abi } from "./erc20";
 import { createIpfsTextReader } from "./ipfsText";
@@ -80,8 +80,10 @@ export interface FlapWalletRuntime {
   readContract(chainId: number, request: ContractReadRequest): Promise<unknown>;
   simulateContract(chainId: number, request: ContractWriteRequest & { account: Address }): Promise<unknown>;
   writeContract(chainId: number, request: ContractWriteRequest & { account: Address }): Promise<Address>;
-  /** Required for ERC-1155 writes. Acquire the wallet, then synchronously pass
-   * buildRequest() directly to it once. Resolve only with the transaction hash. */
+  /** Optional early check for an expired host wallet session. */
+  assertWalletSession?(chainId: number, account: Address): void;
+  /** ERC-1155 adapters must have the wallet ready before importing App code.
+   * Immediately submit buildRequest() once. Resolve only with the hash. */
   writeNftApproval?(chainId: number, account: Address, buildRequest: () => ContractWriteRequest & { account: Address }): Promise<Address>;
   sendTransaction(chainId: number, request: FlapSendTransactionRequest & { account: Address }): Promise<Address>;
   waitForTx(chainId: number, hash: Address): Promise<FlapTransactionReceipt>;
@@ -121,6 +123,9 @@ export function createFlapChainSdk(runtime: FlapWalletRuntime, input: {
   if (!Number.isSafeInteger(chainId) || !chain) throw new Error(`Unsupported host chain ${chainId}.`);
   const chainName = chain.name;
   const appPolicy = manifest.appModel === "standalone" ? createAppWalletContracts(runtime, chainId, manifest) : undefined;
+  // The same App can also request normal writes on other declared chains.
+  // Never let one of those enter the legacy, on-demand wallet acquisition path.
+  const needsSession = !!appPolicy && hasAppErc1155Approval(manifest.walletContracts);
   function writeAccount(expected?: Address) {
     runtime.assertActive?.();
     if (runtime.readOnly) throw new Error("Preview fixtures cannot authorize transactions.");
@@ -129,6 +134,10 @@ export function createFlapChainSdk(runtime: FlapWalletRuntime, input: {
     if (!account.isConnected || !account.address) throw new Error("Connect the host wallet before using wallet actions.");
     if (account.chainId !== chainId) throw new Error(`Switch the host wallet to ${chainName} before using wallet actions.`);
     if (expected && expected.toLowerCase() !== account.address.toLowerCase()) throw new Error("The host wallet account changed. Review the transaction again.");
+    if (needsSession) {
+      if (typeof runtime.writeNftApproval !== "function") throw new Error("app-wallet/erc1155-writer-unavailable");
+      runtime.assertWalletSession?.(chainId, account.address);
+    }
     return account.address;
   }
   async function prepareWrite(request: ContractWriteRequest) {
@@ -199,9 +208,18 @@ export function createFlapChainSdk(runtime: FlapWalletRuntime, input: {
     requiredChainId: chainId, requiredChainLabel: chain.name,
     get isConnected() { return runtime.getAccount().isConnected; },
     get isWrongNetwork() { const account = runtime.getAccount(); return account.isConnected && account.chainId !== chainId; },
-    canSwitchChain: !runtime.readOnly, get isSwitchingChain() { return switchingChain; },
-    connect: () => runtime.connect(), disconnect: () => runtime.disconnect(),
-    switchChain: async () => { if (runtime.readOnly) throw new Error("Preview fixtures cannot switch a wallet."); switchingChain = true; try { await runtime.switchChain(chainId); } finally { switchingChain = false; } },
+    canSwitchChain: !runtime.readOnly && !needsSession, get isSwitchingChain() { return switchingChain; },
+    connect: () => runtime.connect(),
+    disconnect: () => {
+      if (needsSession) throw new Error("app-wallet/session-change-requires-host");
+      runtime.disconnect();
+    },
+    switchChain: async () => {
+      if (needsSession) throw new Error("app-wallet/session-change-requires-host");
+      if (runtime.readOnly) throw new Error("Preview fixtures cannot switch a wallet.");
+      switchingChain = true;
+      try { await runtime.switchChain(chainId); } finally { switchingChain = false; }
+    },
   };
   return {
     context: { chainId, manifest }, i18n, notify, wallet,

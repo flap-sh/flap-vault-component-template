@@ -311,6 +311,32 @@ test("a legacy two-argument writer is never used for NFT grants or revocations",
   assert.deepEqual(f.sent(), []);
 });
 
+test("an approval App cannot reach legacy wallet acquisition through ordinary writes or chain changes", async t => {
+  const f = fixture(t);
+  delete f.runtime.writeNftApproval;
+  const { sdk } = f;
+  const buy = { address: operator, abi: parseAbi(["function buy()"]), functionName: "buy", args: [] };
+  // Altering the public context must not turn this into a legacy App.
+  delete sdk.context.manifest.walletContracts[0].erc1155Approval;
+  await assert.rejects(sdk.writeContract(buy), /writer-unavailable/);
+  await assert.rejects(sdk.sendTransaction({ to: operator, data: encodeFunctionData(buy) }), /writer-unavailable/);
+  assert.equal(sdk.wallet.canSwitchChain, false);
+  await assert.rejects(sdk.wallet.switchChain(), /session-change-requires-host/);
+  assert.throws(() => sdk.wallet.disconnect(), /session-change-requires-host/);
+  assert.deepEqual(f.calls, []);
+});
+
+test("an expired host session blocks both approval directions before confirmation or simulation", async t => {
+  const f = fixture(t);
+  f.runtime.assertWalletSession = () => { throw new Error("session-unavailable"); };
+  for (const request of [grant, revoke]) {
+    f.state.approved = !request.approved;
+    await assert.rejects(f.sdk.setNftApprovalForAll(request), /session-unavailable/);
+  }
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.state.onChange, undefined);
+});
+
 test("a missing or blocked Worker, startup errors and synthetic permission messages never fall back to the page", async t => {
   const f = fixture(t);
   const missing = (await loadRuntime(null)).createFlapChainSdk(f.runtime, f.input);

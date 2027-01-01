@@ -1151,7 +1151,24 @@ function collectLexicalBindings(sourceFile) {
   function addBinding(name, node, scope, initializer = null, isConst = false) {
     if (!name || !scope) return;
     const entries = bindings.get(name) ?? [];
-    entries.push({ node, scope, initializer, isConst });
+    const isVar = ts.isVariableDeclaration(node) && ts.isVariableDeclarationList(node.parent)
+      && !(node.parent.flags & ts.NodeFlags.BlockScoped);
+    const hoisted = isVar || ts.isFunctionDeclaration(node);
+    if (hoisted) {
+      // Repeated var declarations refer to one binding. A function declaration
+      // with the same name supplies its initial value in either source order.
+      const previous = entries.findIndex((entry) => entry.scope === scope && entry.hoisted);
+      if (previous !== -1) {
+        if (isVar) return;
+        entries.splice(previous, 1);
+      }
+    }
+    // A body var starts with its parameter's value. Keep distinct identities:
+    // a closure created in a default initializer still captures the parameter.
+    const initialParameter = isVar && scope.parent && ts.isFunctionLike(scope.parent) && scope.parent.body === scope
+      ? entries.find((entry) => entry.scope === scope.parent && ts.isParameter(entry.node))
+      : undefined;
+    entries.push({ node, scope, initializer, isConst, hoisted, initialParameter });
     bindings.set(name, entries);
   }
 
@@ -1207,7 +1224,10 @@ function collectLexicalBindings(sourceFile) {
     } else if ((ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) && node.name) {
       addBinding(node.name.text, node, nearestScope(node));
     } else if ((ts.isFunctionExpression(node) || ts.isClassExpression(node)) && node.name) {
-      addBinding(node.name.text, node, node);
+      // A named function expression's self-reference is outside its parameters.
+      if (!ts.isFunctionExpression(node) || !node.parameters.some((param) => bindingNames(param.name).includes(node.name.text))) {
+        addBinding(node.name.text, node, node);
+      }
     } else if (ts.isImportClause(node)) {
       if (node.name) addBinding(node.name.text, node, sourceFile);
     } else if (ts.isImportSpecifier(node) || ts.isNamespaceImport(node) || ts.isImportEqualsDeclaration(node)) {
@@ -4153,6 +4173,7 @@ function checkCode(vaultDir, manifest, i18n, manifestLocales) {
       (identifier) => !hasVisibleLexicalBinding(identifier, querySourceFile, queryBindings), rel, {
         resolvePropertyKey,
         resolveBinding: (identifier) => resolveVisibleLexicalBinding(identifier, querySourceFile, queryBindings),
+        initialBinding: (binding) => binding?.initialParameter,
       }));
     const directFetchUsages = collectDirectFetchUsages(content, rel, declaredFetchUrls, manifest.endpoints);
     const allowedDirectFetchTargetRanges = directFetchUsages.filter((usage) => usage.allowed && usage.targetRange).map((usage) => usage.targetRange);

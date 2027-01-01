@@ -73,9 +73,9 @@ async function main() {
   await mkdir(OUT_DIR, { recursive: true });
   await Promise.all([ensureUseClient("sdk.js"), ensureUseClient("ui.js"), ensureUseClient("host-client.js")]);
   // Preserve Next.js client boundaries without turning host preflight helpers into client references.
-  const hostReexport = '\nexport { VaultRuntimeProvider, useFlapWalletRuntime } from "./host-client.js";\n';
+  const hostReexport = '\nexport { VaultRuntimeProvider, useFlapWalletRuntime, prepareFlapWalletSession } from "./host-client.js";\n';
   await writeFile(path.join(OUT_DIR, "host.js"), (await readFile(path.join(OUT_DIR, "host.js"), "utf8")) + hostReexport);
-  await writeFile(path.join(OUT_DIR, "host.d.mts"), (await readFile(path.join(OUT_DIR, "host.d.mts"), "utf8")) + '\nexport { VaultRuntimeProvider, useFlapWalletRuntime, type RuntimeProviderProps, type VaultAssemblyApproval, type VaultAssemblyHostContext } from "./host-client.mjs";\n');
+  await writeFile(path.join(OUT_DIR, "host.d.mts"), (await readFile(path.join(OUT_DIR, "host.d.mts"), "utf8")) + '\nexport { VaultRuntimeProvider, useFlapWalletRuntime, prepareFlapWalletSession, type FlapWalletSession, type RuntimeProviderProps, type VaultAssemblyApproval, type VaultAssemblyHostContext } from "./host-client.mjs";\n');
 
   const peerVersion = (name) => rootPackage.dependencies?.[name] ?? rootPackage.devDependencies?.[name];
   const packageManifest = {

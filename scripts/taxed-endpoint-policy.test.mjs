@@ -282,7 +282,8 @@ test("shared prototypes remain protected after reassignment, destructuring and i
     const then = Object.getPrototypeOf(task).then;
     function localWrite(Promise: any) {
       let P; P = Promise; P.prototype.then = replacement;
-      const p = Object.getPrototypeOf(Promise.resolve()); p.then = replacement;
+      const task = Promise.resolve(); task.then = replacement;
+      const p = Object.getPrototypeOf(task); void p.then;
     }
     { let P; P = Promise; } { let P = Local; P.prototype.then = replacement; }
     let x, y; x = y; y = x; x.field = value;
@@ -374,6 +375,98 @@ test("shared binary, worker and callable prototypes are protected independently 
       Uint8Array.prototype.byteLength = replacement;
       EventTarget.prototype.send = replacement;
     }
+  `, null)), []);
+});
+
+test("primitive and computed values expose shared prototypes only through reflection", (t) => {
+  const check = fixture(t);
+  const cases = [
+    'Object.getPrototypeOf("").toLowerCase = replacement;',
+    'const text = `prefix-${suffix}`; const proto = Object.getPrototypeOf(text); proto.trim = replacement;',
+    'const get = Object.getPrototypeOf; Object.assign(get(`text`), methods);',
+    'const raw = `text`; delete raw.__proto__.toLowerCase;',
+    'const key = "constructor"; const s = ""; s[key].prototype.trim = replacement;',
+    'const proto = Object.getPrototypeOf(0); Reflect.set(proto, "valueOf", replacement);',
+    'Object.getPrototypeOf(-1n).toString = replacement;',
+    'Object.getPrototypeOf(false).valueOf = replacement;',
+    'Object.getPrototypeOf(/value/).test = replacement;',
+    'Object.getPrototypeOf(Symbol()).toString = replacement;',
+    'const text = "a" + suffix; Object.getPrototypeOf(text).trim = replacement;',
+    'const text = sdk.wallet.address?.trim(); Object.getPrototypeOf(text).trim = replacement;',
+    'function fn(value: unknown) { Reflect.getPrototypeOf(value).method = replacement; }',
+    'function fn(Promise: any) { const p = Object.getPrototypeOf(Promise.resolve()); p.then = replacement; }',
+    'const obj = result(); const proto = obj.__proto__; Object.defineProperty(proto, "then", descriptor);',
+    'const instance = factory(); instance.constructor.prototype.method = replacement;',
+    'const getter = Object.getPrototypeOf.bind(null, ""); getter().trim = replacement;',
+    'const args = [""]; Object.getPrototypeOf.apply(null, args).trim = replacement;',
+    'const { get } = Object.getOwnPropertyDescriptor(Object.prototype, "__proto__")!; get.call("").trim = replacement;',
+  ];
+  for (const source of cases) {
+    assert(network(check(source, null)).some((issue) => issue.ruleId === "forbidden-api/browser-global-escape"), source);
+  }
+  assert.deepEqual(network(check(`
+    const shared = Object.getPrototypeOf("text");
+    const lower = shared.toLowerCase;
+    const text = lower.call("TEXT");
+    const record = { text };
+    record.text = text;
+    const local = factory();
+    local.method = replacement;
+    Object.assign(local, methods);
+    function scoped(Object: any) { Object.getPrototypeOf("").method = replacement; }
+  `, null)), []);
+});
+
+test("Object.create preserves prototype provenance while keeping instance writes local", (t) => {
+  const check = fixture(t);
+  const cases = [
+    'Object.getPrototypeOf(Object.create(Object.prototype)).then = replacement;',
+    'const proto = Promise.prototype; const item = Object.create(proto); item.__proto__.then = replacement;',
+    'const { create } = Object; const item = create(String.prototype); item.constructor.prototype.trim = replacement;',
+    'const create = Object.create.bind(Object); Reflect.getPrototypeOf(create(Promise.prototype)).then = replacement;',
+    'const item = Object.create.call(null, Uint8Array.prototype); const p = Object.getPrototypeOf(item); Object.defineProperty(p, "byteLength", descriptor);',
+    'const item = Object.create.apply(null, [Promise.prototype]); Reflect.deleteProperty(Reflect.getPrototypeOf(item), "then");',
+    'const item = Object.create(flag ? null : Promise.prototype); Object.assign(Object.getPrototypeOf(item), methods);',
+    'const item = Object.create(Object.create(Object.prototype)); Object.getPrototypeOf(Object.getPrototypeOf(item)).then = replacement;',
+    'const holder = Object.create({ value: Promise.prototype }); holder.value.then = replacement;',
+    'const item = Object.create(null, { value: { value: Promise.prototype } }); item.value.then = replacement;',
+    'const proto = Object.getPrototypeOf(Object.create(Object)); proto.defineProperty(Promise.prototype, "then", desc);',
+    'const C = Object.create(Object.prototype).constructor; C.defineProperty(Promise.prototype, "then", desc);',
+    'const C = Object.getPrototypeOf({}).constructor; C.assign(Promise.prototype, methods);',
+  ];
+  for (const source of cases) {
+    assert(network(check(source, null)).some((issue) => issue.ruleId === "forbidden-api/browser-global-escape"), source);
+  }
+  assert.deepEqual(network(check(`
+    const noProto = Object.create(null);
+    noProto.then = value;
+    const item = Object.create(Object.prototype);
+    item.then = value;
+    const proto = Object.getPrototypeOf(item);
+    Object.defineProperty(item, "key", descriptor);
+    Object.assign(item, fields);
+    const copied = Object.create({ config: {} });
+    copied.config.key = value;
+    function scoped(Object: any) { const local = Object.create(proto); local.key = value; }
+  `, null)), []);
+});
+
+test("iteration and computed tuple access carry every possible shared origin", (t) => {
+  const check = fixture(t);
+  for (const source of [
+    'for (const C of [Promise]) { C.prototype.then = replacement; }',
+    'const list = [Object.prototype]; let p; for (p of list) { p.then = replacement; }',
+    'const list = [{ C: Promise }]; for (const { C } of list) { C.prototype.then = replacement; }',
+    'const protos = [local, String.prototype]; protos[index].trim = replacement;',
+    'const shared = [Promise.prototype]; for (const proto of [local, ...shared]) { proto.then = replacement; }',
+  ]) {
+    assert(network(check(source, null)).some((issue) => issue.ruleId === "forbidden-api/browser-global-escape"), source);
+  }
+  assert.deepEqual(network(check(`
+    const list = [local, { field: "local" }];
+    for (const obj of list) obj.field = value;
+    list[index].field = value;
+    for (const C of [String, Number]) void C.prototype;
   `, null)), []);
 });
 

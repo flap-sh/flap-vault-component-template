@@ -61,6 +61,7 @@ const mutationMethods = new Set([
 
 const isReflection = (path) => path[0] === "Object" || path[0] === "Reflect";
 const isMutator = (path) => isReflection(path) && path.length >= 2 && (path[1] == null || mutationMethods.has(path[1]));
+const unknownPrototype = "unresolved prototype";
 
 // The same invocation forms can return aliases or mutate an existing object.
 function reflectionArguments(method, args, ts) {
@@ -78,7 +79,7 @@ function unionPaths(paths) {
   return [...new Map(paths.map((path) => [JSON.stringify(path), path])).values()];
 }
 
-function globalReferences(sourceFile, ts, isGlobal, { resolveBinding, resolvePropertyKey } = {}) {
+function globalReferences(sourceFile, ts, isGlobal, { resolveBinding, resolvePropertyKey, initialBinding } = {}) {
   const isMember = (node) => ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node);
   const computedKey = (expression) => {
     const key = unwrap(expression, ts);
@@ -116,6 +117,14 @@ function globalReferences(sourceFile, ts, isGlobal, { resolveBinding, resolvePro
   const choices = new Set([
     ...conditionalAssignments, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.QuestionQuestionToken,
   ]);
+  const indexTarget = (target, value, block, prefix = []) => {
+    targets(target, (id, keys) => {
+      const binding = keys && ts.isIdentifier(id) && resolveBinding?.(id);
+      if (!binding) return;
+      if (!writes.has(binding)) writes.set(binding, []);
+      writes.get(binding).push({ value, keys: [...prefix, ...keys], block });
+    });
+  };
   const indexWrites = (node) => {
     if (node.name && (ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node))) {
       const binding = resolveBinding?.(node.name);
@@ -129,23 +138,30 @@ function globalReferences(sourceFile, ts, isGlobal, { resolveBinding, resolvePro
       const statement = declaration ? node.parent.parent : node.parent;
       const block = (ts.isVariableStatement(statement) || (ts.isExpressionStatement(statement)
         && node.operatorToken?.kind === ts.SyntaxKind.EqualsToken)) ? statement.parent : null;
-      targets(declaration ? node.name : node.left, (id, keys) => {
-        const binding = keys && ts.isIdentifier(id) && resolveBinding?.(id);
-        if (!binding) return;
-        if (!writes.has(binding)) writes.set(binding, []);
-        writes.get(binding).push({ value, keys, block });
-      });
+      indexTarget(declaration ? node.name : node.left, value, block);
+    } else if (ts.isForOfStatement(node)) {
+      // An iteration may project any element, including a destructured one.
+      const list = node.initializer;
+      const target = ts.isVariableDeclarationList(list) ? list.declarations[0]?.name : list;
+      if (target) indexTarget(target, node.expression, null, [undefined]);
     }
     ts.forEachChild(node, indexWrites);
   };
   indexWrites(sourceFile);
 
   const owner = (node) => ts.findAncestor(node, ts.isFunctionLike);
+  // Following a built-in prototype back to its constructor restores the
+  // original namespace, including static methods such as Object.assign.
+  const intrinsic = (name, keys) => {
+    let index = 0;
+    while (keys[index] === "prototype" && keys[index + 1] === "constructor") index += 2;
+    return [[name, ...keys.slice(index)]];
+  };
   // An instance has its own writable properties. Only its constructor and
   // inherited prototype expose the shared intrinsics.
   const instancePaths = (name, keys) => {
-    if (keys[0] === "__proto__") return [[name, "prototype", ...keys.slice(1)]];
-    if (keys[0] === "constructor") return [[name, ...keys.slice(1)]];
+    if (keys[0] === "__proto__") return intrinsic(name, ["prototype", ...keys.slice(1)]);
+    if (keys[0] === "constructor") return intrinsic(name, keys.slice(1));
     if (name === "Function" && keys[0] === "bind") return [[name, "prototype", ...keys]];
     return [];
   };
@@ -153,15 +169,24 @@ function globalReferences(sourceFile, ts, isGlobal, { resolveBinding, resolvePro
   // distinct projections. Bound each lookup and reject an incomplete check.
   let exceededAt = null;
   const globalPaths = (expression, keys = [], budget = { remaining: 32768, seen: new Map() }, depth = 0) => {
+    if (!expression || exceededAt) return [];
+    const paths = tracePaths(expression, keys, budget, depth);
+    if (paths.length) return paths;
+    // Reflection can expose a shared intrinsic even through a parameter,
+    // computed expression or unknown function result. Keep this provenance
+    // until the mutation check. Reading the prototype is still allowed.
+    const index = keys.findIndex((key) => key === "__proto__" || key === "constructor");
+    return index < 0 ? [] : [[unknownPrototype, ...keys.slice(index + 1)]];
+  };
+  const tracePaths = (expression, keys, budget, depth) => {
     const node = unwrap(expression, ts);
-    if (!node || exceededAt) return [];
     if (depth > 384 || --budget.remaining < 0) {
       exceededAt = node;
       return [];
     }
     const lookup = (source, path = keys) => globalPaths(source, path, budget, depth + 1);
     if (ts.isIdentifier(node)) {
-      if (isGlobal(node)) return protectedGlobals.has(node.text) ? [[node.text, ...keys]] : [];
+      if (isGlobal(node)) return protectedGlobals.has(node.text) ? intrinsic(node.text, keys) : [];
       // An active reference breaks cycles. Reuse a completed lookup only for
       // the same path, since one tuple can provide several different aliases.
       const { seen } = budget;
@@ -170,7 +195,11 @@ function globalReferences(sourceFile, ts, isGlobal, { resolveBinding, resolvePro
       if (cached && keys.length === cached.keys.length && keys.every((key, i) => key === cached.keys[i])) return cached.paths;
       seen.set(node, null);
       const binding = resolveBinding?.(node);
-      const sources = writes.get(binding) ?? [];
+      // A body-scoped var can initially hold the same value as a parameter.
+      // Keep distinct bindings so writes in the body never affect its default.
+      const inherited = initialBinding?.(binding);
+      const local = writes.get(binding) ?? [];
+      const sources = inherited ? [...(writes.get(inherited) ?? []), ...local] : local;
       const found = functions.has(binding) ? instancePaths("Function", keys) : [];
       for (let i = sources.length - 1; i >= 0; i--) {
         const source = sources[i];
@@ -192,8 +221,19 @@ function globalReferences(sourceFile, ts, isGlobal, { resolveBinding, resolvePro
       if (op === ts.SyntaxKind.EqualsToken || op === ts.SyntaxKind.CommaToken) return lookup(node.right);
       if (choices.has(op)) return unionPaths([...lookup(node.left), ...lookup(node.right)]);
     }
+    // Object.getPrototypeOf boxes primitives. Their literal syntax has no
+    // global identifier to resolve, even when the constructor is shadowed.
+    if (ts.isStringLiteralLike(node) || ts.isTemplateExpression(node)) return instancePaths("String", keys);
+    if (ts.isNumericLiteral(node)) return instancePaths("Number", keys);
+    if (ts.isBigIntLiteral(node)) return instancePaths("BigInt", keys);
+    if (node.kind === ts.SyntaxKind.TrueKeyword || node.kind === ts.SyntaxKind.FalseKeyword) return instancePaths("Boolean", keys);
+    if (ts.isRegularExpressionLiteral(node)) return instancePaths("RegExp", keys);
     if (ts.isFunctionLike(node) || ts.isClassExpression(node)) return instancePaths("Function", keys);
     if (ts.isArrayLiteralExpression(node)) {
+      if (keys.length && keys[0] == null) {
+        return unionPaths(node.elements.flatMap((element) => ts.isSpreadElement(element)
+          ? lookup(element.expression, keys) : lookup(element, keys.slice(1))));
+      }
       if (/^\d+$/.test(keys[0])) return lookup(node.elements[keys[0]], keys.slice(1));
       return instancePaths("Array", keys);
     }
@@ -210,13 +250,23 @@ function globalReferences(sourceFile, ts, isGlobal, { resolveBinding, resolvePro
     return unionPaths(methods.flatMap((method) => {
       if (ts.isNewExpression(node) || !isReflection(method)) return instancePaths(method[0], keys);
       if (method.length === 3 && method[2] === "bind") {
-        return node.arguments.length <= 1 ? [[...method.slice(0, 2), ...keys]] : [];
+        return node.arguments.length <= 1 || method[1] === "getPrototypeOf" ? [[...method.slice(0, 2), ...keys]] : [];
       }
       const args = reflectionArguments(method, node.arguments, ts);
-      if (!args.length) return [];
+      if (!args.length) return method[1] === "getPrototypeOf" ? [[unknownPrototype, ...keys]] : [];
       // Treat reflection as a projection of the original object. A descriptor
       // is a writable copy, but its value may still be a shared reference.
       switch (method[1]) {
+        case "create": {
+          // A new instance is local. Traversing its prototype returns the
+          // supplied reference, and inherited or descriptor values may also
+          // point to shared objects. Do not treat the instance as its parent.
+          if (!keys.length) return [];
+          const [key, ...rest] = keys;
+          const inherited = lookup(args[0], key === "__proto__" ? rest : keys);
+          const own = args[1] ? lookup(args[1], [key, "value", ...rest]) : [];
+          return [...inherited, ...own];
+        }
         case "getPrototypeOf": return lookup(args[0], ["__proto__", ...keys]);
         case "get": return lookup(args[0], [computedKey(args[1]), ...keys]);
         case "getOwnPropertyDescriptor":
@@ -224,6 +274,7 @@ function globalReferences(sourceFile, ts, isGlobal, { resolveBinding, resolvePro
           const [name, field, ...rest] = method[1] === "getOwnPropertyDescriptor" ? [computedKey(args[1]), ...keys] : keys;
           const projected = method[1] === "getOwnPropertyDescriptor" ? keys.length > 0 : keys.length > 1;
           if (field === "value" || (projected && field == null)) return lookup(args[0], [name, ...rest]);
+          if (name === "__proto__" && field === "get") return [["Object", "getPrototypeOf", ...rest]];
           if (field === "get" || field === "set") return instancePaths("Function", rest);
           return [];
         }
@@ -249,7 +300,9 @@ export function collectQueryGlobalMutationIssues(sourceFile, ts, isGlobal, file,
     issues.push({
       severity: "blocking",
       ruleId: "forbidden-api/browser-global-escape",
-      message: `Artifact source must not modify the global ${root} or its prototype used by the host and SDK.`,
+      message: root === unknownPrototype
+        ? "Artifact source must not modify a reflected prototype or constructor of unknown origin. Write to a local instance instead."
+        : `Artifact source must not modify the global ${root} or its prototype used by the host and SDK.`,
       file,
       line: sourceFile.getLineAndCharacterOfPosition(target.getStart(sourceFile)).line + 1,
     });

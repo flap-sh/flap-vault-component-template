@@ -2,6 +2,8 @@ import { parseAbi, toFunctionSelector, isAddress } from "viem";
 // Capture before loading App modules. The manifest snapshot selects the
 // standalone wallet policy and must remain independent of the public context.
 const hostClone = globalThis.structuredClone?.bind(globalThis);
+const { isArray } = Array;
+const { hasOwn } = Object;
 export function cloneWalletInput(value) {
   if (!hostClone) throw new Error("app-wallet/snapshot-unavailable");
   return hostClone(value);
@@ -9,7 +11,12 @@ export function cloneWalletInput(value) {
 export const APP_ERC20_APPROVAL_VERSION = 1;
 export const APP_ERC1155_APPROVAL_VERSION = 1;
 export function hasAppErc1155Approval(contracts) {
-  return Array.isArray(contracts) && contracts.some((entry) => entry && typeof entry === "object" && Object.hasOwn(entry, "erc1155Approval"));
+  if (!isArray(contracts)) return false;
+  for (let i = 0; i < contracts.length; i++) {
+    const entry = contracts[i];
+    if (entry && typeof entry === "object" && hasOwn(entry, "erc1155Approval")) return true;
+  }
+  return false;
 }
 export function hasAppErc20Approval(contracts) {
   return Array.isArray(contracts) && contracts.some((entry) => entry && typeof entry === "object" && Object.hasOwn(entry, "erc20Approval"));

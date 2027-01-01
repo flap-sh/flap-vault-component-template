@@ -4,4 +4,4 @@ export * from "./flapChainRuntime";
 export { VaultRuntimeProvider } from "./hostClient";
 export type { RuntimeProviderProps } from "./hostClient";
 export type { VaultAssemblyApproval, VaultAssemblyHostContext } from "./vaultAssembly";
-export { useFlapWalletRuntime } from "./useFlapWalletRuntime";
+export { useFlapWalletRuntime, prepareFlapWalletSession, type FlapWalletSession } from "./useFlapWalletRuntime";
