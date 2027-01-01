@@ -1206,7 +1206,7 @@ function collectLexicalBindings(sourceFile) {
       for (const name of bindingNames(node.name)) addBinding(name, node, scope);
     } else if ((ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) && node.name) {
       addBinding(node.name.text, node, nearestScope(node));
-    } else if (ts.isFunctionExpression(node) && node.name) {
+    } else if ((ts.isFunctionExpression(node) || ts.isClassExpression(node)) && node.name) {
       addBinding(node.name.text, node, node);
     } else if (ts.isImportClause(node)) {
       if (node.name) addBinding(node.name.text, node, sourceFile);
@@ -4152,9 +4152,9 @@ function checkCode(vaultDir, manifest, i18n, manifestLocales) {
     issues.push(...collectQueryGlobalMutationIssues(querySourceFile, ts,
       (identifier) => !hasVisibleLexicalBinding(identifier, querySourceFile, queryBindings), rel, {
         resolvePropertyKey,
-        resolveAlias(identifier) {
+        resolveDeclaration(identifier) {
           const binding = resolveVisibleLexicalBinding(identifier, querySourceFile, queryBindings);
-          return binding?.isConst ? binding.initializer : null;
+          return binding && ts.isVariableDeclaration(binding.node) ? binding.node : null;
         },
       }));
     const directFetchUsages = collectDirectFetchUsages(content, rel, declaredFetchUrls, manifest.endpoints);

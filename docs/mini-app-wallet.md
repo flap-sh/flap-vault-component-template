@@ -202,10 +202,15 @@ This feature requires a standalone v2 Mini App, BSC mainnet (56), a Runtime
 with `sdkFeatures.appErc1155Approval = 1`, and a host that passes the verified
 Portal release to the Runtime. Stable 0.1.56 does not support this feature.
 
+The raw `setApprovalForAll` restriction applies to standalone Apps. Bound
+Vaults retain their existing contract target and selector checks.
+
 Hosts must import the Runtime before evaluating any App modules. It captures
-the host's review transport, stream reader, decoder methods and confirmation
-dialog at import time. The built-in Wagmi bridge supports both grants and
-revocations. Custom wallet adapters must provide both of these capabilities.
+the host's wallet snapshot, transport, decoding, validation and confirmation
+functions at import time. The Runtime parses and validates the response
+synchronously after reading the text. It rejects a review if it detects an
+inherited `Object.prototype.then`. The built-in Wagmi bridge supports both
+grants and revocations. Custom wallet adapters must provide both capabilities.
 
 - `watchAccount(onChange)` reports every account or network change, even when
   the wallet immediately switches back. It must return an unsubscribe function.

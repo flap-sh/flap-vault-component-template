@@ -1,5 +1,6 @@
 import type { AbiFunction } from "viem";
 import type { Address } from "./types";
+export function cloneWalletInput<T>(value: T): T;
 export interface AppWalletPermissions { id: string; allow?: string[]; read?: string[]; maxValueWei?: string; approvalSpenders?: Address[]; maxApprovalWei?: string; codeHash?: `0x${string}` }
 export interface AppResolvedWriteConstraint {
   selector: `0x${string}`;

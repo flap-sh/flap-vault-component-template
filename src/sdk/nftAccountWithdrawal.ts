@@ -1,6 +1,5 @@
 import { concatHex, decodeAbiParameters, decodeEventLog, encodeAbiParameters, encodeFunctionData, getContractAddress, keccak256, parseAbi } from "viem";
 import type { Hex, PublicClient } from "viem";
-import { SET_APPROVAL_FOR_ALL_SELECTOR } from "./appWalletPolicy.mjs";
 import type { Address, ContractWriteRequest, VaultManifest, VaultRuntimeContext } from "./types";
 import type { NftAccountWithdrawalPolicy, NftAccountWithdrawalRequest, NftAccountWithdrawalReceipt, ReviewedContractPin, ReviewedBeaconPin } from "./nftAccountTypes";
 
@@ -33,7 +32,6 @@ export function assertNoGenericNftAccountExecute(request: ContractWriteRequest) 
   if (!request.abi) return;
   const data = encodeFunctionData({ abi: request.abi, functionName: request.functionName, args: request.args });
   requireRule(data.slice(0, 10) !== executeSelector, "use-restricted-entry");
-  requireRule(!/^setApprovalForAll$/i.test(request.functionName) && data.slice(0, 10) !== SET_APPROVAL_FOR_ALL_SELECTOR, "use-restricted-entry");
 }
 
 export function snapshotGenericContractWrite(request: ContractWriteRequest): ContractWriteRequest {

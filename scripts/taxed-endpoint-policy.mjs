@@ -43,6 +43,8 @@ export function queryFreeDeclarations(declaredUrls) {
 
 const protectedGlobals = new Set([
   "fetch", "encodeURIComponent", "Promise", "TextDecoder", "Response", "Headers", "ReadableStream", "ReadableStreamDefaultReader",
+  "Object", "Reflect", "JSON", "Array", "String", "Number", "RegExp", "Date", "Function",
+  "URLSearchParams", "AbortController", "structuredClone", "confirm", "setTimeout", "clearTimeout",
 ]);
 const mutationMethods = new Set([
   "assign", "defineProperty", "defineProperties", "deleteProperty", "set", "setPrototypeOf",
@@ -50,31 +52,76 @@ const mutationMethods = new Set([
 
 // Imported modules can replace the globals used by other components or the SDK,
 // even if the module itself never makes a request.
-export function collectQueryGlobalMutationIssues(sourceFile, ts, isGlobal, file, { resolveAlias, resolvePropertyKey } = {}) {
+export function collectQueryGlobalMutationIssues(sourceFile, ts, isGlobal, file, { resolveDeclaration, resolvePropertyKey } = {}) {
   const issues = [];
   const reported = new Set();
   const isMember = (node) => ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node);
+  const isReflection = (path) => path?.[0] === "Object" || path?.[0] === "Reflect";
+  const computedKey = (expression) => {
+    const key = unwrap(expression, ts);
+    return key && ts.isStringLiteralLike(key) ? key.text : resolvePropertyKey?.(key);
+  };
+  const bindingPath = (name, local) => {
+    if (ts.isIdentifier(name)) return name.text === local ? [] : null;
+    if (ts.isObjectBindingPattern(name)) {
+      for (const element of name.elements) {
+        if (element.dotDotDotToken) continue; // Rest creates a new object.
+        const path = bindingPath(element.name, local);
+        if (!path) continue;
+        const key = element.propertyName ?? element.name;
+        return [ts.isComputedPropertyName(key) ? computedKey(key.expression) : key.text, ...path];
+      }
+    }
+    return null;
+  };
+  // Resolve both the object being changed and calls to aliased mutators.
+  // An ordinary call such as Object.create(null) returns a separate object.
+  const globalPath = (expression, seen = new Set()) => {
+    const node = unwrap(expression, ts);
+    if (!node || seen.has(node)) return null;
+    seen.add(node);
+    if (ts.isIdentifier(node)) {
+      if (isGlobal(node)) return protectedGlobals.has(node.text) ? [node.text] : null;
+      const declaration = resolveDeclaration?.(node);
+      if (!declaration?.initializer) return null;
+      const base = globalPath(declaration.initializer, seen);
+      const path = base && bindingPath(declaration.name, node.text);
+      return path && [...base, ...path];
+    }
+    if (isMember(node)) {
+      const base = globalPath(node.expression, seen);
+      return base && [...base, node.name?.text ?? computedKey(node.argumentExpression)];
+    }
+    if (ts.isCallExpression(node) && node.arguments.length === 1) {
+      const method = globalPath(node.expression, seen);
+      if (!isReflection(method)) return null;
+      if (method.length === 3 && method[2] === "bind" && mutationMethods.has(method[1])) return method.slice(0, 2);
+      const arg = unwrap(node.arguments[0], ts);
+      if (method.length === 2 && method[1] === "getPrototypeOf" && ts.isObjectLiteralExpression(arg)
+          && !arg.properties.length) return ["Object", "prototype"];
+    }
+    return null;
+  };
   const checkMutation = (target, mutateObject = false) => {
     // Reassigning a local binding does not change the object it used to point to.
-    // Follow const aliases only for member writes and in-place mutations.
-    let root = target;
-    const seen = new Set();
-    while (root && !(ts.isIdentifier(root) && isGlobal(root))) {
-      if (seen.has(root)) return;
-      seen.add(root);
-      if (isMember(root)) root = unwrap(root.expression, ts);
-      else if (ts.isIdentifier(root) && (mutateObject || root !== target)) root = unwrap(resolveAlias?.(root), ts);
-      else return;
-    }
-    if (!protectedGlobals.has(root?.text) || reported.has(target)) return;
+    if (!mutateObject && ts.isIdentifier(target) && !isGlobal(target)) return;
+    const root = globalPath(target)?.[0];
+    if (!root || reported.has(target)) return;
     reported.add(target);
     issues.push({
       severity: "blocking",
       ruleId: "forbidden-api/browser-global-escape",
-      message: `Artifact source must not modify the global ${root.text} or its prototype used by the host and SDK.`,
+      message: `Artifact source must not modify the global ${root} or its prototype used by the host and SDK.`,
       file,
       line: sourceFile.getLineAndCharacterOfPosition(target.getStart(sourceFile)).line + 1,
     });
+  };
+  const mutationArguments = (method, args) => {
+    if (method.length === 2) return args;
+    if (method.length !== 3 || args.length < 2) return [];
+    if (method[2] === "call" || method[2] === "bind") return args.slice(1);
+    const list = unwrap(args[1], ts);
+    return method[2] === "apply" && ts.isArrayLiteralExpression(list) ? list.elements : [];
   };
   const assigned = (target) => {
     target = unwrap(target, ts);
@@ -103,14 +150,14 @@ export function collectQueryGlobalMutationIssues(sourceFile, ts, isGlobal, file,
     } else if (ts.isDeleteExpression(node)) {
       assigned(node.expression);
     } else if (ts.isCallExpression(node) && node.arguments.length) {
-      const callee = unwrap(node.expression, ts);
-      if (isMember(callee)) {
-        const receiver = unwrap(callee.expression, ts);
-        if (ts.isIdentifier(receiver) && (receiver.text === "Object" || receiver.text === "Reflect") && isGlobal(receiver)) {
-          const key = unwrap(callee.argumentExpression, ts);
-          const method = callee.name?.text ?? (key && ts.isStringLiteralLike(key) ? key.text : resolvePropertyKey?.(key));
-          if (mutationMethods.has(method)) checkMutation(unwrap(node.arguments[0], ts), true);
-        }
+      const method = globalPath(node.expression);
+      if (isReflection(method) && mutationMethods.has(method[1])) {
+        const args = mutationArguments(method, node.arguments);
+        // Reflect.set can name a separate receiver for the write.
+        const target = method[1] === "set" && args.length >= 4 ? args[3] : args[0];
+        if (target) checkMutation(unwrap(target, ts), true);
+      } else if (method?.at(-1) === "__defineGetter__" || method?.at(-1) === "__defineSetter__") {
+        checkMutation(node.expression, true);
       }
     }
     ts.forEachChild(node, visit);

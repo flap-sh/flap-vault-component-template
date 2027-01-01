@@ -201,6 +201,56 @@ test("artifact modules cannot change the globals and prototypes used to read rev
   `, null)), []);
 });
 
+test("approval validation globals and inherited thenables cannot be changed via aliases", (t) => {
+  const check = fixture(t);
+  for (const mutation of [
+    'Object.getPrototypeOf = replacement;',
+    'Object.getOwnPropertyDescriptor = replacement;',
+    'Object.prototype.then = replacement;',
+    'Object.defineProperty(Object.prototype, "then", descriptor);',
+    'Reflect.ownKeys = replacement;',
+    'JSON.parse = replacement;',
+    'Date.now = replacement;',
+    'Array.prototype.every = replacement;',
+    'const root = Object; const proto = root["proto" + "type"]; proto.then = replacement;',
+    'let root = Object; root.prototype.then = replacement;',
+    'const { prototype: p } = Object; delete p.then;',
+    'const set = Reflect.set; set(Object.prototype, "then", replacement);',
+    'const { assign } = Object; assign(JSON, methods);',
+    'const { defineProperty: define, prototype } = Object; define(prototype, "then", descriptor);',
+    'const key = "define" + "Property"; const { [key]: define } = Object; define(Reflect, "ownKeys", descriptor);',
+    'const O = Object; const define = O["defineProperty"]; define(Object.prototype, "then", descriptor);',
+    'Object.getPrototypeOf({}).then = replacement;',
+    'const put = Reflect.set.bind(Reflect); put(Object.prototype, "then", replacement);',
+    'Reflect.set({}, "then", replacement, Object.prototype);',
+    'Object.prototype.__defineGetter__("then", replacement);',
+    'const { assign } = Object; assign.call(null, Object.prototype, methods);',
+    'Object.defineProperty.apply(null, [Object.prototype, "then", descriptor]);',
+    'const Custom = class Object { static test() { Object.prototype.then = replacement; } }; Object.prototype.then = replacement;',
+  ]) {
+    const blocked = network(check(mutation, null)).filter((issue) => issue.ruleId === "forbidden-api/browser-global-escape");
+    assert.equal(blocked.length, 1, mutation);
+  }
+  assert.deepEqual(network(check(`
+    const O = Object;
+    const { assign, defineProperty, prototype } = O;
+    const standalone = Object.create(null);
+    const Custom = class Object { static test() { Object.prototype.then = replacement; } };
+    const copy = assign({}, prototype);
+    standalone.then = value;
+    copy.then = value;
+    defineProperty(standalone, "then", descriptor);
+    Object.getPrototypeOf(copy);
+    Reflect.ownKeys(JSON.parse(text));
+    function local(Object: any, Reflect: any, JSON: any) {
+      const { prototype: p } = Object;
+      p.then = replacement;
+      Reflect.ownKeys = replacement;
+      JSON.parse = replacement;
+    }
+  `, null)), []);
+});
+
 test("local fetch assignments and property writes leave a declared static global fetch eligible for review", (t) => {
   const check = fixture(t);
   const result = check(`

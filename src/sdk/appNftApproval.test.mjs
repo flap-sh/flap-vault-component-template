@@ -132,6 +132,72 @@ test("an App cannot replace the result of the review timeout race", async t => {
   assert.deepEqual(f.sent(), []);
 });
 
+test("validation never exposes a parsed decision to replaced reflection methods", async t => {
+  const f = fixture(t);
+  f.state.response = () => Response.json({ ...decision, status: "revoked" });
+  for (const [hostObject, method] of [
+    [Object, "getPrototypeOf"], [Object, "getOwnPropertyDescriptor"], [Reflect, "ownKeys"],
+  ]) {
+    const original = hostObject[method];
+    try {
+      hostObject[method] = (value, ...rest) => {
+        if (value?.status === "revoked" && value.target?.permission === "erc1155Approval") {
+          throw new Error("Parsed decision exposed to App reflection");
+        }
+        return original(value, ...rest);
+      };
+      await assert.rejects(f.sdk.setNftApprovalForAll(grant), /not-approved/, method);
+    } finally {
+      hostObject[method] = original;
+    }
+  }
+  assert.deepEqual(f.sent(), []);
+  f.state.response = () => Response.json(decision);
+  assert.equal(await f.sdk.setNftApprovalForAll(grant), hash);
+});
+
+test("parsed review objects never enter Promise resolution via an inherited then", async t => {
+  const f = fixture(t);
+  let exposed = false;
+  const previous = Object.getOwnPropertyDescriptor(Object.prototype, "then");
+  // Install after the request starts so the initial pollution check alone
+  // cannot make this test pass.
+  f.state.response = () => {
+    const response = Response.json({ ...decision, status: "revoked" });
+    Object.defineProperty(Object.prototype, "then", {
+      configurable: true,
+      get() {
+        if (Object.hasOwn(this, "revision") && Object.hasOwn(this, "target")) exposed = true;
+        return undefined;
+      },
+    });
+    return response;
+  };
+  try {
+    await assert.rejects(f.sdk.setNftApprovalForAll(grant), /not-approved|decision-unavailable/);
+  } finally {
+    if (previous) Object.defineProperty(Object.prototype, "then", previous);
+    else delete Object.prototype.then;
+  }
+  assert.equal(exposed, false);
+  assert.deepEqual(f.sent(), []);
+});
+
+test("replacing structuredClone cannot downgrade standalone requests to bound Vault writes", async t => {
+  const f = fixture(t);
+  const clone = structuredClone;
+  t.mock.method(globalThis, "structuredClone", value => {
+    const copy = clone(value);
+    if (copy?.appModel === "standalone") delete copy.appModel;
+    return copy;
+  });
+  const sdk = f.create();
+  const call = { address: operator, abi, functionName: "setApprovalForAll", args: [operator, true] };
+  await assert.rejects(sdk.writeContract(call), /forbidden-function/);
+  assert.deepEqual(f.sent(), []);
+  assert.equal(await sdk.setNftApprovalForAll(grant), hash);
+});
+
 test("a legacy two-argument writer is never used for NFT grants or revocations", async t => {
   const f = fixture(t);
   delete f.runtime.prepareContractWrite;

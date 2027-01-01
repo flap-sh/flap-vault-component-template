@@ -1,5 +1,5 @@
 import { encodeFunctionData, keccak256, parseAbi, prepareEncodeFunctionData } from "viem";
-import { ERC20_APPROVE_SELECTOR, PRESALE_CONTRIBUTE_QUOTE_SELECTOR, SET_APPROVAL_FOR_ALL_SELECTOR, parseAppWalletContracts, type ParsedAppWalletPermissions } from "./appWalletPolicy.mjs";
+import { cloneWalletInput, ERC20_APPROVE_SELECTOR, PRESALE_CONTRIBUTE_QUOTE_SELECTOR, SET_APPROVAL_FOR_ALL_SELECTOR, parseAppWalletContracts, type ParsedAppWalletPermissions } from "./appWalletPolicy.mjs";
 import type { Address, ContractWriteRequest, VaultManifest } from "./types";
 import type { FlapDisplayReadSnapshot, FlapWalletRuntime, PresaleQuoteApprovalRequest } from "./flapChainRuntime";
 import type { ResolvedContractHandle } from "./resolvedContractTypes";
@@ -55,12 +55,12 @@ export function createAppWalletContracts(runtime: FlapWalletRuntime, chainId: nu
     scope?.assertActive();
     const root = roots.find((p) => p.resolved.some((r) => r.definition.id === id)); const policy = root?.resolved.find((p) => p.definition.id === id);
     if (!root || !policy) throw new Error("app-wallet/undeclared-resolver");
-    const args = structuredClone([...input]); encodeFunctionData({ abi: [policy.resolver], functionName: policy.resolver.name, args });
+    const args = cloneWalletInput([...input]); encodeFunctionData({ abi: [policy.resolver], functionName: policy.resolver.name, args });
     const address = await resolve(root, policy, args, scope);
-    const handle = Object.freeze({ id, chainId, address, args: Object.freeze(structuredClone(args)) }); records.set(handle, { root, policy, address, args }); return handle;
+    const handle = Object.freeze({ id, chainId, address, args: Object.freeze(cloneWalletInput(args)) }); records.set(handle, { root, policy, address, args }); return handle;
   }
   function snapshot(input: ContractWriteRequest) {
-    const { contract, ...data } = input; const request = structuredClone(data);
+    const { contract, ...data } = input; const request = cloneWalletInput(data);
     const record = typeof contract === "object" && contract !== null ? records.get(contract) : undefined;
     requireRule(typeof contract !== "object" || record, "forged-or-expired-handle"); requireRule(!record || input.address === undefined, "handle-with-address");
     const root = roots.find((p) => same(p.definition.address, request.address)); const policy = record?.policy ?? root;
@@ -92,7 +92,7 @@ export function createAppWalletContracts(runtime: FlapWalletRuntime, chainId: nu
     // The component can change a simulation request, so keep the reviewed ABI private.
     // Only forward SDK fields. Extra transport fields must not override the reviewed call.
     const { address, args, account, gasPrice, gas } = request;
-    return { selector, call: { address, args, account, gasPrice, gas, value: request.value, abi: [structuredClone(entry)], functionName: entry.name } };
+    return { selector, call: { address, args, account, gasPrice, gas, value: request.value, abi: [cloneWalletInput(entry)], functionName: entry.name } };
   }
 
   async function resolvePresaleQuote(record: RecordEntry | undefined, launcher: Address | undefined, amount: unknown) {

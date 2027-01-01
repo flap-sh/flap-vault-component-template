@@ -4,7 +4,7 @@ import type { Address, FlapI18n, FlapNotify, VaultManifest } from "./types";
 import { MiniAppContext, MiniAppRoutingContext } from "./runtimeStore";
 import { createFlapChainSdk, type FlapChainSdk, type FlapWalletRuntime } from "./flapChainRuntime";
 import type { ReleaseContext } from "./appNftApproval";
-import { hasAppErc1155Approval } from "./appWalletPolicy.mjs";
+import { cloneWalletInput, hasAppErc1155Approval } from "./appWalletPolicy.mjs";
 import { isStandaloneMiniApp } from "./miniApp";
 import { createIpfsTextReader } from "./ipfsText";
 import { createBinanceTokenMarketSdk, type BinanceTokenMarketSdk } from "./binanceTokenMarketData";
@@ -63,7 +63,7 @@ export function MiniAppRuntimeProvider({ manifest, session, i18n, notify, runtim
     const writableChains = [...(manifest.walletChains ?? [])];
     const chainSdks = new Map<number, FlapChainSdk>();
     const readIpfsText = createIpfsTextReader();
-    return { context: { appId: manifest.artifactId, slug: manifest.slug!, manifest: structuredClone(manifest) }, session, i18n, notify, readIpfsText,
+    return { context: { appId: manifest.artifactId, slug: manifest.slug!, manifest: cloneWalletInput(manifest) }, session, i18n, notify, readIpfsText,
       ...(signing ? { signing: { async open(): Promise<MiniAppSigningResult> {
         const revision = lifetime.current.revision;
         const active = () => lifetime.current.active && lifetime.current.revision === revision &&

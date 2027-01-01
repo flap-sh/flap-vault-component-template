@@ -1,6 +1,6 @@
 import { isAddress, isHex, decodeFunctionData, encodeFunctionData, parseAbi, type TransactionReceipt } from "viem";
 import { createAppWalletContracts } from "./appWalletContracts";
-import { SET_APPROVAL_FOR_ALL_SELECTOR } from "./appWalletPolicy.mjs";
+import { cloneWalletInput, SET_APPROVAL_FOR_ALL_SELECTOR } from "./appWalletPolicy.mjs";
 import { createNftApprovalSdk, type FlapNftApprovalRequest, type FlapNftApprovalTarget, type ReleaseContext } from "./appNftApproval";
 import { erc20Abi } from "./erc20";
 import { createIpfsTextReader } from "./ipfsText";
@@ -113,8 +113,8 @@ export function createFlapChainSdk(runtime: FlapWalletRuntime, input: {
   binanceTokenMarket?: BinanceTokenMarketSdk;
 }): FlapChainSdk {
   const { chainId, i18n, notify } = input;
-  const manifest = structuredClone(input.manifest);
-  const binanceEndpoints = structuredClone(manifest.endpoints);
+  const manifest = cloneWalletInput(input.manifest);
+  const binanceEndpoints = cloneWalletInput(manifest.endpoints);
   const binanceTokenMarket = input.binanceTokenMarket ?? createBinanceTokenMarketSdk(() => binanceEndpoints);
   const writableChains = [...input.writableChains];
   const chain = runtime.chains.find((item) => item.id === chainId);
@@ -134,13 +134,11 @@ export function createFlapChainSdk(runtime: FlapWalletRuntime, input: {
   async function prepareWrite(request: ContractWriteRequest) {
     const account = writeAccount(request.account);
     const prepared = appPolicy?.snapshot(request);
-    const snapshot = prepared?.request ?? structuredClone(request);
-    if (!appPolicy && snapshot.abi && (/^setApprovalForAll$/i.test(snapshot.functionName) ||
-      encodeFunctionData({ abi: snapshot.abi, functionName: snapshot.functionName, args: snapshot.args }).startsWith(SET_APPROVAL_FOR_ALL_SELECTOR))) {
-      throw new Error("app-wallet/forbidden-function");
-    }
+    const snapshot = prepared?.request ?? cloneWalletInput(request);
     assertValue(snapshot.value);
     const fees = await resolveSafeContractWriteFeeOverrides(snapshot, () => runtime.getGasPrice(chainId), chainId);
+    // Standalone policy rejects raw operator approvals. Bound Vaults delegate
+    // to the Vault provider's existing target and selector checks.
     const { call, presaleQuoteToken } = appPolicy && prepared
       ? await appPolicy.validate(prepared, true, account)
       : { call: contractRequest(snapshot), presaleQuoteToken: undefined };
@@ -329,7 +327,7 @@ export function createFlapChainSdk(runtime: FlapWalletRuntime, input: {
       return runtime.writeContract(chainId, call);
     },
     sendTransaction: async (request) => {
-      request = structuredClone(request);
+      request = cloneWalletInput(request);
       const account = writeAccount(); assertAddress(request.to); assertValue(request.value);
       if (!appPolicy || !request.data || !isHex(request.data, { strict: true }) || request.data.length % 2 !== 0) throw new Error("Raw transactions require declared App contract calldata.");
       if (request.data.slice(0, 10).toLowerCase() === SET_APPROVAL_FOR_ALL_SELECTOR) throw new Error("app-wallet/forbidden-function");

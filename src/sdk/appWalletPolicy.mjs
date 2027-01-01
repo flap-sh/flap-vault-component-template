@@ -1,4 +1,11 @@
 import { parseAbi, toFunctionSelector, isAddress } from "viem";
+// Capture before loading App modules. The manifest snapshot selects the
+// standalone wallet policy and must remain independent of the public context.
+const hostClone = globalThis.structuredClone?.bind(globalThis);
+export function cloneWalletInput(value) {
+  if (!hostClone) throw new Error("app-wallet/snapshot-unavailable");
+  return hostClone(value);
+}
 export const APP_ERC20_APPROVAL_VERSION = 1;
 export const APP_ERC1155_APPROVAL_VERSION = 1;
 export function hasAppErc1155Approval(contracts) {
@@ -60,7 +67,7 @@ function permissions(input, allowEmpty = false) {
     bad(Array.isArray(input.approvalSpenders) && input.approvalSpenders.length > 0 && input.approvalSpenders.length <= 8 && input.approvalSpenders.every(address), "missing-approval-spenders");
     approvalCap(input.maxApprovalWei);
   } else bad(input.approvalSpenders === undefined && input.maxApprovalWei === undefined, "unexpected-approval-policy");
-  return { definition: structuredClone(input), writes, reads };
+  return { definition: cloneWalletInput(input), writes, reads };
 }
 const hasDynamicBytes = (parameter) => /^bytes(?:\[|$)/.test(parameter.type) || parameter.components?.some(hasDynamicBytes);
 const MAX_FIXED_BYTES_PER_CALL = 4096;

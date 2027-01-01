@@ -1,5 +1,6 @@
 import { isAddress, parseAbi } from "viem";
 import type { createAppWalletContracts } from "./appWalletContracts";
+import { cloneWalletInput } from "./appWalletPolicy.mjs";
 import type { FlapChainSdk, FlapWalletRuntime } from "./flapChainRuntime";
 import { isStandaloneMiniApp } from "./miniApp";
 import type { Address, VaultManifest } from "./types";
@@ -37,12 +38,14 @@ const parseDecision = JSON.parse;
 const now = Date.now;
 // Retain the actual methods, too. Fetch responses and newly constructed
 // decoders still share their prototypes with the App.
-const apply = Reflect.apply;
+const { apply, ownKeys } = Reflect;
+const { getPrototypeOf, getOwnPropertyDescriptor, hasOwn, keys: objectKeys, prototype: objectPrototype } = Object;
+const isSafeInteger = Number.isSafeInteger;
 const DecisionPromise = Promise;
 const then = DecisionPromise.prototype.then;
 const DecisionDecoder = globalThis.TextDecoder;
 const decode = DecisionDecoder?.prototype.decode;
-const getBody = globalThis.Response && Object.getOwnPropertyDescriptor(Response.prototype, "body")?.get;
+const getBody = globalThis.Response && getOwnPropertyDescriptor(Response.prototype, "body")?.get;
 const getReader = globalThis.ReadableStream?.prototype.getReader;
 const readChunk = globalThis.ReadableStreamDefaultReader?.prototype.read;
 const releaseLock = globalThis.ReadableStreamDefaultReader?.prototype.releaseLock;
@@ -52,13 +55,14 @@ function requireRule(ok: unknown, reason: string): asserts ok {
   if (!ok) throw new Error(`app-wallet/erc1155-${reason}`);
 }
 
-function exactKeys(value: unknown, keys: string[]): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && Object.getPrototypeOf(value) === Object.prototype
-    && Reflect.ownKeys(value).length === keys.length
-    && keys.every(key => {
-      const property = Object.getOwnPropertyDescriptor(value, key);
-      return property?.enumerable && "value" in property;
-    });
+function exactKeys(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
+  if (!value || typeof value !== "object" || getPrototypeOf(value) !== objectPrototype
+    || ownKeys(value).length !== keys.length) return false;
+  for (let i = 0; i < keys.length; i++) {
+    const property = getOwnPropertyDescriptor(value, keys[i]);
+    if (!property?.enumerable || !hasOwn(property, "value")) return false;
+  }
+  return true;
 }
 
 function approvalTarget(release: ReleaseContext | undefined, manifest: VaultManifest, chainId: number, contractId: string, pair: Pair) {
@@ -80,10 +84,16 @@ function approvalTarget(release: ReleaseContext | undefined, manifest: VaultMani
 }
 
 function matchesTarget(value: unknown, target: ApprovalTarget) {
-  return exactKeys(value, Object.keys(target)) && Object.entries(target).every(([key, item]) => value[key] === item);
+  const keys = objectKeys(target) as (keyof ApprovalTarget)[];
+  if (!exactKeys(value, keys)) return false;
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    if (value[key] !== target[key]) return false;
+  }
+  return true;
 }
 
-async function readDecision(response: Response) {
+async function readDecisionText(response: Response): Promise<string> {
   requireRule(getBody && canReadStream
     && response.status === 200 && !response.redirected
     && response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() === "application/json"
@@ -102,16 +112,21 @@ async function readDecision(response: Response) {
       requireRule(bytes <= MAX_BYTES, "decision-too-large");
       text += apply(decode, decoder, [chunk.value, { stream: true }]);
     }
-    return parseDecision(text + apply(decode, decoder, [])) as unknown;
+    return text + apply(decode, decoder, []);
   } finally {
     apply(releaseLock, reader, []);
   }
 }
 
 async function checkDecision(target: ApprovalTarget, approved: boolean) {
-  requireRule(fetchDecision, "decision-unavailable");
+  // A polluted prototype can also affect how fetch and stream promises settle.
+  requireRule(fetchDecision && !hasOwn(objectPrototype, "then"), "decision-unavailable");
   const query = new URLSearchParams();
-  for (const [key, value] of Object.entries(target)) query.set(key, String(value));
+  const keys = objectKeys(target) as (keyof ApprovalTarget)[];
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    query.set(key, String(target[key]));
+  }
   const controller = new AbortController();
   const deadline = now() + TIMEOUT_MS;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -120,16 +135,20 @@ async function checkDecision(target: ApprovalTarget, approved: boolean) {
       method: "GET", cache: "no-store", redirect: "error", credentials: "omit",
       referrerPolicy: "no-referrer", signal: controller.signal,
     });
-    return await readDecision(response);
+    return await readDecisionText(response);
   };
   try {
     // Do not let a later replacement of Promise.race or .then supply a decision.
-    const result = await new DecisionPromise<unknown>((resolve, reject) => {
+    const text = await new DecisionPromise<string>((resolve, reject) => {
       timer = setTimeout(() => reject(new Error("app-wallet/erc1155-decision-timeout")), TIMEOUT_MS);
       apply(then, load(), [resolve, reject]);
     });
+    // Only primitive text crosses the async boundary. Parse and validate it
+    // synchronously so a Promise never inspects a decision's inherited "then".
+    requireRule(typeof text === "string" && !hasOwn(objectPrototype, "then"), "decision-unavailable");
+    const result: unknown = parseDecision(text);
     requireRule(now() < deadline && exactKeys(result, ["status", "revision", "target"])
-      && typeof result.revision === "number" && Number.isSafeInteger(result.revision) && result.revision > 0
+      && typeof result.revision === "number" && isSafeInteger(result.revision) && result.revision > 0
       && matchesTarget(result.target, target)
       && (result.status === "approved" || (!approved && (result.status === "revoked" || result.status === "expired"))),
     "not-approved");
@@ -161,7 +180,7 @@ export function createNftApprovalSdk({
 }): Pick<FlapChainSdk, "isNftApprovedForAll" | "setNftApprovalForAll"> {
   // Identity, policy and releases belong to the host. Never read from sdk.context.
   const enabled = isStandaloneMiniApp(manifest) && manifest.walletChains?.includes(chainId);
-  const release = releaseContext && structuredClone(releaseContext);
+  const release = releaseContext && cloneWalletInput(releaseContext);
   function resolve(input: FlapNftApprovalTarget, write: boolean) {
     const keys = write ? ["contractId", "token", "approved"] : ["contractId", "token"];
     requireRule(enabled && policy && exactKeys(input, keys), "invalid-request");

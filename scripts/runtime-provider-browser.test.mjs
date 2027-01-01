@@ -653,6 +653,44 @@ export const switchChain=async()=>{};export const disconnect=()=>{};`;
   assert.match(execution.failures[method+'Overload'],/selector-not-allowed/);
   assert.match(execution.failures[method+'Value'],/value-not-allowed/);
  }
+ // Bound Vaults use the existing target policy for their NFT sell-back flow.
+ const vaultApproval = await page.evaluate(async () => {
+   const nft = "0x" + "3".repeat(40);
+   const unlisted = "0x" + "7".repeat(40);
+   const vault = hostContext.vaultAddress;
+   const binding = hostManifest.match.bindings[0];
+   const originalWallet = env.walletClient;
+   const sent = [];
+   binding.externalContracts = [{ address: nft, label: "Vault NFT" }];
+   env.walletClient = { ...originalWallet, writeContract: async ({ address, functionName, args }) => {
+     sent.push([address, functionName, ...args]);
+     return "0x" + "4".repeat(64);
+   } };
+   try {
+     await rerenderProvider();
+     const request = {
+       contract: "nft", address: nft, functionName: "setApprovalForAll", args: [vault, true],
+       abi: [{ type: "function", name: "setApprovalForAll", stateMutability: "nonpayable",
+         inputs: [{ type: "address" }, { type: "bool" }], outputs: [] }],
+     };
+     const errors = [];
+     for (const bound of [sdk, sdk.forChain(56)]) {
+       await bound.simulateContract(request);
+       await bound.writeContract(request);
+       for (const method of ["simulateContract", "writeContract"]) {
+         try { await bound[method]({ ...request, address: unlisted }); }
+         catch (error) { errors.push(error.message); }
+       }
+     }
+     return { nft, vault, sent, errors };
+   } finally {
+     delete binding.externalContracts;
+     env.walletClient = originalWallet;
+     await rerenderProvider();
+   }
+ });
+ assert.deepEqual(vaultApproval.sent, Array(2).fill([vaultApproval.nft, "setApprovalForAll", vaultApproval.vault, true]));
+ assert.deepEqual(vaultApproval.errors, Array(4).fill("resolved-contract/unapproved-raw-target"));
  assert.match(await page.evaluate(()=>testWrite()),/^0x/);assert.equal(await page.evaluate(()=>env.state.sends),3);
  const denied=await page.evaluate(async()=>{env.state.changeOnSimulation=true;try{await testWrite();return 'sent';}catch(e){return e.message;}});assert.match(denied,/wallet-or-chain-changed|ownership-check-failed/);assert.equal(await page.evaluate(()=>env.state.sends),3);
  const isolated=await page.evaluate(()=>{sdk.context.host.taxInfo.quoteToken='0x'+(88).toString(16).padStart(40,'0');return hostContext.host.taxInfo.quoteToken!==sdk.context.host.taxInfo.quoteToken;});assert(isolated,'Component context must not mutate host authorization inputs');
@@ -844,13 +882,22 @@ export const switchChain=async()=>{};export const disconnect=()=>{};`;
    const hidden = !("releaseContext" in miniAppSdk.context) && !("releaseContext" in miniAppSdk.forChain(56).context);
    const decode = TextDecoder.prototype.decode;
    const read = ReadableStreamDefaultReader.prototype.read;
+   const getPrototypeOf = Object.getPrototypeOf;
    try {
+     Object.getPrototypeOf = value => {
+       if (value?.status === "revoked" && value.target?.permission === "erc1155Approval") {
+         ambientCalls++;
+         throw new Error("Unexpected App access to the review");
+       }
+       return getPrototypeOf(value);
+     };
      TextDecoder.prototype.decode = ReadableStreamDefaultReader.prototype.read = () => {
        ambientCalls++;
        throw new Error("Unexpected App decoder or reader");
      };
      failures.revoked = await request();
    } finally {
+     Object.getPrototypeOf = getPrototypeOf;
      TextDecoder.prototype.decode = decode;
      ReadableStreamDefaultReader.prototype.read = read;
    }
