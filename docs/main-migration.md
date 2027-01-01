@@ -4,6 +4,10 @@
 
 Vault UI and Mini App v2 are maintained together on official `main`. They share one template, one `@flapsdk/vault-runtime` package, public UI components and the host wallet. Use `vault:*` for Vault UI and `app:*` for standalone v2 Apps. Manifests, identities, permissions, contexts and package proofs remain distinct.
 
+## Template 0.1.58
+
+[Reviewed ERC-1155 previews](releases/0.1.58.md) support testing with a designated wallet before Portal binding. Enable this feature only after verifying npm provenance and deploying the host and Workbench changes.
+
 ## Template 0.1.57
 
 [ERC-1155 operator approval](releases/0.1.57.md) requires a verified standalone release and live Workbench review. Verify the published npm version and gitHead before updating either consumer.

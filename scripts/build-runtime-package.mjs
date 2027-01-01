@@ -125,7 +125,7 @@ async function main() {
   const runtimeContract = {
     runtimeContractVersion: 1,
     uiFeatures: { copyButton: 1, cardImageMedia: 1 },
-    sdkFeatures: { miniAppSigning: 1, flapWallet: 1, nftAccountWithdrawal: 1, resolvedContracts: 1, strictContractTargets: 1, hostOnlyProvider: 1, ipfsContent: 1, miniAppRouting: 1, resolvedWriteConstraints: 1, presaleApproval: 1, vaultAssembly: 1, appErc20Approval: 1, appErc1155Approval: 1, appErc20Read: 1, binanceTokenDynamicInfo: 1, binanceTokenMarketData: 1 },
+    sdkFeatures: { miniAppSigning: 1, flapWallet: 1, nftAccountWithdrawal: 1, resolvedContracts: 1, strictContractTargets: 1, hostOnlyProvider: 1, ipfsContent: 1, miniAppRouting: 1, resolvedWriteConstraints: 1, presaleApproval: 1, vaultAssembly: 1, appErc20Approval: 1, appErc1155Approval: 1, appErc1155ApprovalPreview: 1, appErc20Read: 1, binanceTokenDynamicInfo: 1, binanceTokenMarketData: 1 },
     packageName: PACKAGE_NAME,
     packageVersion: packageIdentity.version,
     stableAuthoringAliases: ["@/src/sdk", "@/src/ui"],
@@ -290,6 +290,11 @@ Standalone v2 Apps use \`sdk.isNftApprovedForAll({ contractId, token })\` and
 market on BSC. The operator can transfer all current and future tokens in this
 collection. The host must supply a verified \`releaseContext\`. Grants require
 live Workbench approval. Check \`sdkFeatures.appErc1155Approval = 1\`.
+
+Controlled previews require \`sdkFeatures.appErc1155ApprovalPreview = 1\`,
+a host-authorized tester, pinned package hashes and a separate live preview
+decision. Grants in this mode affect BSC mainnet. Ordinary preview fixtures
+remain read-only. See the [host integration guide](https://github.com/flap-sh/flap-vault-component-template/blob/main/docs/mini-app-wallet.md#erc-1155-operator-approval).
 
 ## Host-approved Vault assembly
 

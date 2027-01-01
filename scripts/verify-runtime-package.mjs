@@ -202,6 +202,7 @@ async function main() {
   if (typeof uiModule.IpfsText !== "function" || typeof uiModule.IpfsImage !== "function" || sdkModule.IPFS_CONTENT_VERSION !== 1 || runtimeContract.sdkFeatures?.ipfsContent !== 1) throw new Error("The coordinated runtime must expose controlled dynamic IPFS content.");
   if (runtimeContract.sdkFeatures?.miniAppRouting !== 1 || sdkModule.MINI_APP_ROUTING_VERSION !== 1 || typeof sdkModule.useMiniAppRouter !== "function" || ["parseMiniAppPath", "createMiniAppMemoryRouter", "createMiniAppBrowserRouter"].some((name) => typeof hostModule[name] !== "function")) throw new Error("The shared runtime must expose host-owned Mini App routing v1.");
   if (runtimeContract.sdkFeatures?.appErc1155Approval !== 1 || sdkModule.APP_ERC1155_APPROVAL_VERSION !== 1) throw new Error("The shared runtime must expose Mini App ERC-1155 approval v1.");
+  if (runtimeContract.sdkFeatures?.appErc1155ApprovalPreview !== 1 || hostModule.APP_ERC1155_APPROVAL_PREVIEW_VERSION !== 1) throw new Error("The host must expose reviewed ERC-1155 preview v1.");
   if (runtimeContract.sdkFeatures?.appErc20Approval !== 1 || sdkModule.APP_ERC20_APPROVAL_VERSION !== 1) throw new Error("The shared runtime must expose Mini App ERC-20 approval v1.");
   if (runtimeContract.sdkFeatures?.appErc20Read !== 1 || sdkModule.APP_ERC20_READ_VERSION !== 1) throw new Error("The shared runtime must expose Mini App ERC-20 reads v1.");
   if (runtimeContract.sdkFeatures?.binanceTokenDynamicInfo !== 1 || sdkModule.BINANCE_TOKEN_DYNAMIC_INFO_VERSION !== 1) {
@@ -301,7 +302,7 @@ async function main() {
   for (const term of ["useMiniAppRouter()", "createMiniAppMemoryRouter", "createMiniAppBrowserRouter", "sdkFeatures.miniAppRouting"]) {
     if (!readme.includes(term)) throw new Error(`The published README must document ${term}.`);
   }
-  for (const term of ["readErc20Metadata(", "decimalsOnly: true", "readErc20Balance(", "sdkFeatures.appErc20Read", "readErc20Approval(", "approveErc20(", "sdkFeatures.appErc20Approval", "isNftApprovedForAll(", "setNftApprovalForAll(", "sdkFeatures.appErc1155Approval"]) {
+  for (const term of ["readErc20Metadata(", "decimalsOnly: true", "readErc20Balance(", "sdkFeatures.appErc20Read", "readErc20Approval(", "approveErc20(", "sdkFeatures.appErc20Approval", "isNftApprovedForAll(", "setNftApprovalForAll(", "sdkFeatures.appErc1155Approval", "sdkFeatures.appErc1155ApprovalPreview"]) {
     if (!readme.includes(term)) throw new Error(`The published README must document ${term}.`);
   }
   for (const term of [...binanceMethods.map((method) => method + "("), "sdkFeatures.binanceTokenDynamicInfo", "sdkFeatures.binanceTokenMarketData"]) {

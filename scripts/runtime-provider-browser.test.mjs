@@ -1,9 +1,8 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { chromium } from "@playwright/test";
@@ -28,7 +27,7 @@ function fixtureCid(bytes) {
 }
 const { build }=createRequire(import.meta.resolve("tsup"))("esbuild");
 const tmp=await mkdtemp(path.join(os.tmpdir(),"flap-runtime-provider-"));
-let server,browser;
+let browser;
 try {
  const entry=`import * as React from "react";
 import {createRoot} from "react-dom/client";
@@ -408,10 +407,15 @@ export const getPublicClient=(_config,{chainId})=>globalThis.env.clients[chainId
 export const getWalletClient=async()=>{globalThis.env.acquisitions=(globalThis.env.acquisitions??0)+1;await globalThis.env.waitForWallet?.();return globalThis.env.walletClient;};
 export const switchChain=async()=>{};export const disconnect=()=>{};`;
  await build({absWorkingDir:ROOT,nodePaths:[path.join(ROOT,'node_modules')],stdin:{contents:entry,resolveDir:ROOT,sourcefile:'provider-harness.tsx',loader:'tsx'},outfile:path.join(tmp,'app.js'),bundle:true,format:'esm',platform:'browser',jsx:'automatic',plugins:[{name:'provider-fixtures',setup(b){b.onResolve({filter:/^wagmi(?:\/actions)?$/},({path})=>({path,namespace:'fixture'}));b.onResolve({filter:/^@\/src\/ui$/},()=>({path:'ui',namespace:'fixture'}));b.onLoad({filter:/.*/,namespace:'fixture'},({path})=>({contents:path==='wagmi'?wagmi:path==='wagmi/actions'?wagmiActions:'export const Alert=()=>null;',loader:'js'}));}}]});
- server=createServer(async(req,res)=>{res.setHeader('Content-Type',req.url==='/app.js'?'text/javascript':'text/html');res.end(req.url==='/app.js'?await readFile(path.join(tmp,'app.js')):'<div id="root"></div><div id="mini-app-root"></div><script type="module" src="/app.js"></script>');});
- await new Promise(r=>server.listen(0,'127.0.0.1',r));
  browser=await chromium.launch({headless:true});const page=await browser.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));
- await page.goto(`http://127.0.0.1:${server.address().port}`);await page.waitForFunction(()=>globalThis.sdk);
+ // Exercise the native Blob worker on a secure preview origin without external traffic.
+ const previewOrigin = "https://preview.example.test";
+ await page.context().route("**/*", route => route.abort());
+ await page.route(previewOrigin + "/", route => route.fulfill({
+   contentType: "text/html", body: '<div id="root"></div><div id="mini-app-root"></div><script type="module" src="/app.js"></script>',
+ }));
+ await page.route(previewOrigin + "/app.js", route => route.fulfill({ contentType: "text/javascript", path: path.join(tmp, "app.js") }));
+ await page.goto(previewOrigin + "/");await page.waitForFunction(()=>globalThis.sdk);
  const identity=await page.evaluate(async()=>{const first=sdk;sdk.notify.info('test');await new Promise(r=>setTimeout(r,30));return sdk===first;});assert(identity,'Provider notification must not rebuild SDK when default policies are absent');
  const receipts=await page.evaluate(async()=>{
   const hash='0x'+'ab'.repeat(32);
@@ -832,18 +836,36 @@ export const switchChain=async()=>{};export const disconnect=()=>{};`;
  });
  }
  // Intercept the host's real browser request outside the App realm.
- let reviewRequests = 0;
- await page.context().route("https://workbench.utter.cash/api/runtime/approval?*", async route => {
+ const reviewRequests = [];
+ const previewRequests = [];
+ const approvalUrl = "https://workbench.utter.cash/api/runtime/approval";
+ const reviewTarget = route => {
    const target = Object.fromEntries(new URL(route.request().url()).searchParams);
    for (const key of ["protocolVersion", "chainId", "registryChainId"]) target[key] = Number(target[key]);
-   const revision = ++reviewRequests;
+   return target;
+ };
+ await page.context().route(approvalUrl + "/preview?*", async route => {
+   const target = reviewTarget(route);
+   previewRequests.push({ method: route.request().method(), origin: route.request().headers().origin, target: { ...target } });
+   // A production response for the same package must not authorize preview writes.
+   if (previewRequests.length === 1) delete target.previewOrigin;
+   await route.fulfill({
+     headers: { "access-control-allow-origin": previewOrigin },
+     json: { status: "approved", target, revision: 1 },
+   });
+ });
+ await page.context().route(approvalUrl + "?*", async route => {
+   const target = reviewTarget(route);
+   const revision = reviewRequests.push({ ...target });
+   if (revision === 2) target.previewOrigin = previewOrigin;
    await page.evaluate(() => globalThis.waitForDecision?.());
    await route.fulfill({
      headers: { "access-control-allow-origin": "*" },
      json: { status: revision === 1 ? "revoked" : "approved", target, revision },
    });
  });
- page.on("dialog", dialog => dialog.accept());
+ const prompts = [];
+ page.on("dialog", dialog => { prompts.push(dialog.message()); return dialog.accept(); });
  const approval = await page.evaluate(async () => {
    const token = "0x" + "a".repeat(40);
    const operator = "0x" + "b".repeat(40);
@@ -851,12 +873,13 @@ export const switchChain=async()=>{};export const disconnect=()=>{};`;
    const manifest = {
      artifactId: "vaultui_nft-market_" + "0".repeat(26), slug: "nft-market", schemaVersion: 2,
      mode: "mini-app", appModel: "standalone", match: { bindings: [] }, walletChains: [56],
-     walletContracts: [{ id: contractId, chainId: 56, address: operator, erc1155Approval: { allowlist: [token] } }],
+     walletContracts: [{ id: contractId, chainId: 56, address: operator, allow: ["function buy()"], erc1155Approval: { allowlist: [token] } }],
    };
-   const releaseContext = {
-     preview: false, slug: manifest.slug, artifactId: manifest.artifactId, registryChainId: 56, version: "v1",
+   const pins = {
+     slug: manifest.slug, artifactId: manifest.artifactId, registryChainId: 56, version: "v1",
      releaseManifestHash: "0x" + "1".repeat(64), assetHashes: { manifestSha256: "2".repeat(64), componentSha256: "3".repeat(64) },
    };
+   const releaseContext = { preview: false, ...pins };
    const owner = "0x" + "9".repeat(40);
    const session = { address: owner, isConnected: true };
    const sent = [];
@@ -904,8 +927,16 @@ export const switchChain=async()=>{};export const disconnect=()=>{};`;
    let ambientCalls = 0;
    window.confirm = () => { ambientCalls++; return false; };
    window.fetch = async () => { ambientCalls++; throw new Error("Unexpected ambient fetch"); };
+   const reviewed = (overrides = {}) => ({
+     preview: true, reviewedNftApproval: { ...pins, origin: location.origin, tester: owner, ...overrides },
+   });
+   // Even the declared buy() call stays blocked with a preview session.
+   const otherWrite = () => miniAppSdk.forChain(56).sendTransaction({ to: operator, data: "0xa6f2ae3a" });
    for (const [key, props] of Object.entries({
      preview: { releaseContext: { preview: true } }, legacy: { releaseContext: undefined },
+     otherTester: { releaseContext: reviewed({ tester: operator }) },
+     otherOrigin: { releaseContext: reviewed({ origin: "https://other.example.test" }) },
+     otherSession: { releaseContext: reviewed(), session: { ...session, address: operator } },
      otherWallet: { session: { ...session, address: operator } },
      noWatcher: { runtime: { ...runtime, watchAccount: undefined } },
      noSession: { runtime: { ...runtime, assertWalletSession: undefined } },
@@ -915,7 +946,12 @@ export const switchChain=async()=>{};export const disconnect=()=>{};`;
      miniAppSdk.context.releaseContext = releaseContext;
      miniAppSdk.forChain(56).context.manifest.releaseContext = releaseContext;
      failures[key] = await request();
+     if (key === "otherSession") failures.ineligibleSend = await failure(otherWrite);
    }
+   await render({ releaseContext: reviewed() });
+   failures.previewSend = await failure(otherWrite);
+   failures.productionDecision = await request();
+   const previewSuccess = await request();
    await render();
    const hidden = !("releaseContext" in miniAppSdk.context) && !("releaseContext" in miniAppSdk.forChain(56).context);
    const decode = TextDecoder.prototype.decode;
@@ -974,6 +1010,8 @@ export const switchChain=async()=>{};export const disconnect=()=>{};`;
      TextDecoder.prototype.decode = decode;
      ReadableStreamDefaultReader.prototype.read = read;
    }
+   // A preview decision cannot substitute for the bound release's decision either.
+   failures.previewDecision = await request();
    // Change both hooks while the real fetch is in flight. Even a positive
    // response must fail closed, and restoring the hooks must allow a retry.
    const enteredReview = Promise.withResolvers();
@@ -1042,7 +1080,7 @@ export const switchChain=async()=>{};export const disconnect=()=>{};`;
    failures.expiredSend = await failure(() => runtime.sendTransaction(56, { account: owner, to: token, data: "0x" }));
    env.walletSession.dispose();
    env.walletSession.dispose();
-   return { hidden, failures, success, sent, token, operator, ambientCalls, chunks, buffers, decisions, writerLookups,
+   return { hidden, failures, success, previewSuccess, sent, token, operator, ambientCalls, chunks, buffers, decisions, writerLookups,
      bridgeWrites, clientLookups, lateAcquisitions: env.acquisitions - acquiredBeforeApp, watchers: env.watchers.size };
 
  });
@@ -1056,7 +1094,20 @@ export const switchChain=async()=>{};export const disconnect=()=>{};`;
  assert.equal(approval.lateAcquisitions, 0);
  assert.equal(approval.watchers, 0);
  assert.equal(approval.bridgeWrites, 3);
- assert.equal(reviewRequests, 9);
+ assert.equal(reviewRequests.length, 10);
+ assert.equal(previewRequests.length, 2);
+ assert.equal(prompts.filter(text => /preview.*BSC mainnet/i.test(text)).length, 2);
+ for (const { method, origin, target } of previewRequests) {
+   assert.equal(method, "GET");
+   assert.equal(origin, previewOrigin);
+   assert.deepEqual(target, { ...reviewRequests[0], previewOrigin });
+   assert(!JSON.stringify(target).includes("0x" + "9".repeat(40)), "Keep the tester address out of the review URL");
+ }
+ assert.match(approval.failures.productionDecision, /not-approved/);
+ assert.match(approval.failures.previewDecision, /not-approved/);
+ assert.match(approval.failures.previewSend, /Preview fixtures/);
+ assert.match(approval.failures.ineligibleSend, /Preview fixtures/);
+ assert.equal(approval.previewSuccess, "sent");
  assert.match(approval.failures.promiseHooks, /decision-unavailable/);
  assert.match(approval.failures.noWatcher, /account-observation-unavailable/);
  assert.match(approval.failures.noSession, /session-unavailable/);
@@ -1071,6 +1122,6 @@ export const switchChain=async()=>{};export const disconnect=()=>{};`;
  for (const [name, message] of Object.entries(approval.failures)) {
    if (name !== "first") assert.notEqual(message, "sent", name);
  }
- assert.deepEqual(approval.sent, Array(2).fill([approval.token, approval.operator, true]));
+ assert.deepEqual(approval.sent, Array(3).fill([approval.token, approval.operator, true]));
  assert.deepEqual(errors,[]);console.log('Provider browser checks passed ('+(packaged?'package':'source')+'), including ERC-1155 approval lifetimes, legacy and TAPEX v1.3 assembly methods, mocked claim payouts and reverted receipts, bounded token spending, and project isolation on BNB chains 56 and 97.');
-} finally {await browser?.close();if(server)await new Promise(r=>server.close(r));await rm(tmp,{recursive:true,force:true});}
+} finally {await browser?.close();await rm(tmp,{recursive:true,force:true});}

@@ -128,9 +128,10 @@ export function createFlapChainSdk(runtime: FlapWalletRuntime, input: {
   // The same App can also request normal writes on other declared chains.
   // Never let one of those enter the legacy, on-demand wallet acquisition path.
   const needsSession = !!appPolicy && hasAppErc1155Approval(manifest.walletContracts);
-  function writeAccount(expected?: Address) {
+  const nftPreview = needsSession && input.releaseContext?.preview === true;
+  function writeAccount(expected?: Address, nftApproval = false) {
     runtime.assertActive?.();
-    if (runtime.readOnly) throw new Error("Preview fixtures cannot authorize transactions.");
+    if (runtime.readOnly || (nftPreview && !nftApproval)) throw new Error("Preview fixtures cannot authorize transactions.");
     if (!writableChains.includes(chainId)) throw new Error(`Declare walletChains containing ${chainId} before using wallet actions.`);
     const account = runtime.getAccount();
     if (!account.isConnected || !account.address) throw new Error("Connect the host wallet before using wallet actions.");
@@ -232,7 +233,8 @@ export function createFlapChainSdk(runtime: FlapWalletRuntime, input: {
     context: { chainId, manifest }, i18n, notify, wallet,
     ...createNftApprovalSdk({
       runtime, chainId, chainName, locale: i18n?.locale ?? "en", manifest: input.manifest,
-      writeAccount, policy: appPolicy?.nftApproval, releaseContext: input.releaseContext, scope: input.approvalScope,
+      writeAccount: expected => writeAccount(expected, true),
+      policy: appPolicy?.nftApproval, releaseContext: input.releaseContext, scope: input.approvalScope,
     }),
     resolveContract: async (id, args) => { if (!appPolicy) throw new Error("Use the Vault SDK's resolveContract for bound targets."); return appPolicy.resolveContract(id, args); },
     readContract: async <T,>(request: ContractReadRequest) => {

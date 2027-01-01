@@ -21,5 +21,6 @@ export * from "./miniAppRoutingTypes";
 export * from "./flapChainRuntime";
 
 export { APP_ERC1155_APPROVAL_VERSION, parseAppWalletContracts } from "./appWalletPolicy.mjs";
+export const APP_ERC1155_APPROVAL_PREVIEW_VERSION = 1;
 export type { AppErc1155Approval } from "./appWalletPolicy.mjs";
 export type { FlapNftApprovalTarget, FlapNftApprovalRequest, ReleaseContext } from "./appNftApproval";
