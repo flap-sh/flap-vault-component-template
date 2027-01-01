@@ -171,8 +171,8 @@ export function createNftApprovalSdk({
         let walletChanged = false;
         // A final account snapshot cannot detect a change away and back while
         // a request is pending. Subscribe before the first asynchronous step.
-        requireRule(typeof runtime.watchAccount === "function", "account-observation-unavailable");
-        requireRule(typeof runtime.writeNftApproval === "function", "writer-unavailable");
+        requireRule(hasOwn(runtime, "watchAccount") && typeof runtime.watchAccount === "function", "account-observation-unavailable");
+        requireRule(hasOwn(runtime, "writeNftApproval") && typeof runtime.writeNftApproval === "function", "writer-unavailable");
         const unsubscribe = runtime.watchAccount(() => { walletChanged = true; });
         requireRule(typeof unsubscribe === "function", "account-observation-unavailable");
         stopWatching = unsubscribe;

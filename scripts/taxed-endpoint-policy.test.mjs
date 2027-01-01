@@ -251,6 +251,38 @@ test("approval validation globals and inherited thenables cannot be changed via 
   `, null)), []);
 });
 
+test("in-place array operations check the actual receiver, including borrowed methods", (t) => {
+  const check = fixture(t);
+  const cases = [
+    ...["copyWithin", "fill", "pop", "push", "reverse", "shift", "sort", "splice", "unshift"].map(
+      (name) => `Array.prototype.${name}();`),
+    "Array.prototype.push(value);",
+    "const p = Array.prototype; p['un' + 'shift'](value);",
+    "const p = Object.getPrototypeOf([]); p.splice(0, 1);",
+    "const { push } = Array.prototype; push.call(Object.prototype, value);",
+    "const reverse = [].reverse; reverse.apply(Array.prototype, []);",
+    "const shift = Array.prototype.shift.bind(Array.prototype); shift();",
+    "const method = flag ? Array.prototype.join : Array.prototype.fill; method.call(Array.prototype, 1);",
+    "const { value: change } = Object.getOwnPropertyDescriptor(Array.prototype, 'sort'); change.call(Array.prototype);",
+  ];
+  const blocked = source => network(check(source, null)).some(issue => issue.ruleId === "forbidden-api/browser-global-escape");
+  assert.deepEqual(cases.filter(source => !blocked(source)), []);
+  assert.deepEqual(network(check(`
+    const local = [];
+    local.push(1);
+    local.pop();
+    Object.getPrototypeOf([]).slice(2);
+    Array.prototype.map.call(local, transform);
+    Array.prototype.push.call(local, value);
+    const { sort } = Array.prototype;
+    sort.apply(local, []);
+    const reverse = Array.prototype.reverse.bind(local);
+    reverse();
+    Array.prototype.slice().reverse();
+    function change(Array) { Array.prototype.push(value); }
+  `, null)), []);
+});
+
 test("shared prototypes remain protected after reassignment, destructuring and instance lookup", (t) => {
   const check = fixture(t);
   const cases = [

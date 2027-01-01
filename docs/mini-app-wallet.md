@@ -246,8 +246,15 @@ Vaults can continue to omit `walletSession`. These precautions cover SDK
 wallet operations. They do not isolate unrelated host integrations from
 untrusted JavaScript in the same document.
 
-Custom wallet adapters must return native promises and provide both capabilities.
+Custom wallet adapters must return native promises for asynchronous operations.
+Expose all three capabilities as the adapter's own methods. Every writer,
+including `writeContract` and `sendTransaction`, must use the same prebound
+wallet or an isolated host and must never fall back to client acquisition.
 
+- `assertWalletSession(chainId, account)` synchronously checks the active
+  connector, chain and account. Return exactly `true` on success and throw
+  on failure. The SDK checks this before processing any write and again
+  immediately before submission.
 - `watchAccount(onChange)` reports every account or network change, even when
   the wallet immediately switches back. It must return an unsubscribe function.
 - `writeNftApproval(chainId, account, buildRequest)` uses a wallet prepared
@@ -257,7 +264,7 @@ Custom wallet adapters must return native promises and provide both capabilities
   before returning the fixed, frozen request. Keep the wallet client and
   write function inside the adapter.
 
-Without either capability, the Runtime rejects grants and revocations before
+Without these capabilities, the Runtime rejects grants and revocations before
 prompting. State reads remain available.
 
 #### App declaration

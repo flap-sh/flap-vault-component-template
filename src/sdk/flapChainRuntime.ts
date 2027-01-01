@@ -11,6 +11,7 @@ import { resolveSafeContractWriteFeeOverrides } from "./contractWriteFees";
 import { readContractEventsInBlockRanges } from "./contractEvents";
 import type { Address, ContractReadRequest, ContractWriteRequest, ContractEventRequest, FlapI18n, FlapNotify, FlapWallet, MediaUploader, MediaUploadOptions, SimulateResult, VaultManifest } from "./types";
 
+const hasOwn = Object.hasOwn;
 const erc20ApprovalAbi = parseAbi([
   "function approve(address spender,uint256 amount) returns (bool)",
   "function allowance(address owner,address spender) view returns (uint256)",
@@ -80,8 +81,9 @@ export interface FlapWalletRuntime {
   readContract(chainId: number, request: ContractReadRequest): Promise<unknown>;
   simulateContract(chainId: number, request: ContractWriteRequest & { account: Address }): Promise<unknown>;
   writeContract(chainId: number, request: ContractWriteRequest & { account: Address }): Promise<Address>;
-  /** Optional early check for an expired host wallet session. */
-  assertWalletSession?(chainId: number, account: Address): void;
+  /** Required on every write in an App declaring ERC-1155 approval. Check
+   * the prebound wallet synchronously. Return true or throw on failure. */
+  assertWalletSession?(chainId: number, account: Address): true;
   /** ERC-1155 adapters must have the wallet ready before importing App code.
    * Immediately submit buildRequest() once. Resolve only with the hash. */
   writeNftApproval?(chainId: number, account: Address, buildRequest: () => ContractWriteRequest & { account: Address }): Promise<Address>;
@@ -135,8 +137,13 @@ export function createFlapChainSdk(runtime: FlapWalletRuntime, input: {
     if (account.chainId !== chainId) throw new Error(`Switch the host wallet to ${chainName} before using wallet actions.`);
     if (expected && expected.toLowerCase() !== account.address.toLowerCase()) throw new Error("The host wallet account changed. Review the transaction again.");
     if (needsSession) {
-      if (typeof runtime.writeNftApproval !== "function") throw new Error("app-wallet/erc1155-writer-unavailable");
-      runtime.assertWalletSession?.(chainId, account.address);
+      if (!hasOwn(runtime, "writeNftApproval") || typeof runtime.writeNftApproval !== "function") {
+        throw new Error("app-wallet/erc1155-writer-unavailable");
+      }
+      if (!hasOwn(runtime, "assertWalletSession") || typeof runtime.assertWalletSession !== "function"
+          || runtime.assertWalletSession(chainId, account.address) !== true) {
+        throw new Error("app-wallet/session-unavailable");
+      }
     }
     return account.address;
   }

@@ -119,6 +119,7 @@ function fixture(t, overrides = {}) {
     readContract: async (_, call) => { calls.push(["read", call]); return call.functionName === "pool" ? token : state.approved; },
     simulateContract: async (_, call) => { calls.push(["simulate", call]); },
     writeContract: async (_, call) => { calls.push(["write", call]); return hash; },
+    assertWalletSession: (chainId, address) => chainId === 56 && address === owner,
     writeNftApproval: async (chainId, address, buildRequest) => {
       assert.equal(chainId, 56);
       assert.equal(address, owner);
@@ -323,6 +324,41 @@ test("an approval App cannot reach legacy wallet acquisition through ordinary wr
   assert.equal(sdk.wallet.canSwitchChain, false);
   await assert.rejects(sdk.wallet.switchChain(), /session-change-requires-host/);
   assert.throws(() => sdk.wallet.disconnect(), /session-change-requires-host/);
+  assert.deepEqual(f.calls, []);
+});
+
+test("a dedicated writer alone cannot enable any path without a synchronous session check", async t => {
+  const f = fixture(t);
+  const buy = { address: operator, abi: parseAbi(["function buy()"]), functionName: "buy", args: [] };
+  for (const check of [undefined, () => false, () => {}, async () => true]) {
+    if (check) f.runtime.assertWalletSession = check;
+    else delete f.runtime.assertWalletSession;
+    for (const submit of [
+      () => f.sdk.setNftApprovalForAll(grant),
+      () => f.sdk.setNftApprovalForAll(revoke),
+      () => f.sdk.writeContract(buy),
+      () => f.sdk.sendTransaction({ to: operator, data: encodeFunctionData(buy) }),
+      () => f.sdk.approveErc20({ contractId, token, amount: 1n }),
+      () => f.sdk.approveQuote({ contractId }),
+    ]) await assert.rejects(submit(), /session-unavailable/);
+  }
+  assert.deepEqual(f.calls, []);
+  assert.equal(await f.sdk.isNftApprovedForAll(target), false);
+});
+
+test("inherited methods cannot supply missing wallet capabilities", async t => {
+  const f = fixture(t);
+  for (const [name, reason] of [
+    ["watchAccount", /observation-unavailable/],
+    ["writeNftApproval", /writer-unavailable/],
+    ["assertWalletSession", /session-unavailable/],
+  ]) {
+    const method = f.runtime[name];
+    Object.setPrototypeOf(f.runtime, { [name]: method });
+    delete f.runtime[name];
+    for (const request of [grant, revoke]) await assert.rejects(f.sdk.setNftApprovalForAll(request), reason);
+    f.runtime[name] = method;
+  }
   assert.deepEqual(f.calls, []);
 });
 

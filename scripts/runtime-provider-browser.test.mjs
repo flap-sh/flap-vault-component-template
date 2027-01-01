@@ -908,6 +908,7 @@ export const switchChain=async()=>{};export const disconnect=()=>{};`;
      preview: { releaseContext: { preview: true } }, legacy: { releaseContext: undefined },
      otherWallet: { session: { ...session, address: operator } },
      noWatcher: { runtime: { ...runtime, watchAccount: undefined } },
+     noSession: { runtime: { ...runtime, assertWalletSession: undefined } },
      legacyWriter: { runtime: legacy }, unbound: { runtime: unbound },
    })) {
      await render(props);
@@ -1058,6 +1059,7 @@ export const switchChain=async()=>{};export const disconnect=()=>{};`;
  assert.equal(reviewRequests, 9);
  assert.match(approval.failures.promiseHooks, /decision-unavailable/);
  assert.match(approval.failures.noWatcher, /account-observation-unavailable/);
+ assert.match(approval.failures.noSession, /session-unavailable/);
  assert.match(approval.failures.legacyWriter, /writer-unavailable/);
  assert.match(approval.failures.walletAcquisition, /session-changed/);
  assert.match(approval.failures.connector, /session-changed/);
