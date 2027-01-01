@@ -13,10 +13,13 @@ function exact(value, keys) {
 }
 
 async function review({ target, approved }) {
+  const preview = Object.hasOwn(target, "previewOrigin");
+  if (preview && (self.origin !== target.previewOrigin || !self.origin.startsWith("https://"))) return false;
   const keys = Object.keys(target);
   const url = new URLSearchParams();
   for (const key of keys) url.set(key, String(target[key]));
-  const response = await fetch(endpoint + "?" + url, {
+  const path = preview ? endpoint + "/preview" : endpoint;
+  const response = await fetch(path + "?" + url, {
     method: "GET", cache: "no-store", redirect: "error", credentials: "omit", referrerPolicy: "no-referrer"
   });
   if (response.status !== 200 || response.redirected || !response.body

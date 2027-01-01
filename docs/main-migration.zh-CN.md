@@ -4,6 +4,10 @@
 
 Vault UI 与 Mini App v2 已统一在官方 `main` 维护，共用一套模板、一个 `@flapsdk/vault-runtime`、公共 UI 和宿主钱包。Vault UI 使用 `vault:*`，独立 v2 App 使用 `app:*`；manifest、身份、权限、上下文和打包证明仍各自独立。
 
+## 0.1.58 模板
+
+[ERC-1155 受控预览](releases/0.1.58.zh-CN.md)支持在正式绑定 Portal 之前使用指定钱包测试授权和撤销。请在核实 npm 版本及源码提交、完成主站和 Workbench 部署后再启用。
+
 ## 0.1.57 模板
 
 [ERC-1155 全系列授权](releases/0.1.57.zh-CN.md)要求宿主核验独立小程序发布包，SDK 在写入前实时查询 Workbench 审批。更新主站和 Workbench 依赖前，请核对 npm 实际发布的版本及 gitHead。

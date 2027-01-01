@@ -43,7 +43,8 @@ export function MiniAppRuntimeProvider({ manifest, session, i18n, notify, runtim
 }) {
   const signingAccount = session.isConnected ? session.address : undefined;
   const releaseContext = hasAppErc1155Approval(manifest.walletContracts) ? hostRelease : undefined;
-  const wallet = releaseContext?.preview === false ? runtime?.getAccount() : undefined;
+  const wallet = releaseContext && (!releaseContext.preview || releaseContext.reviewedNftApproval)
+    ? runtime?.getAccount() : undefined;
   const walletAddress = wallet?.isConnected ? wallet.address : undefined;
   const walletChainId = wallet?.chainId;
   const current = useRef({ manifest, runtime, signing, signingAccount, releaseContext, walletAddress, walletChainId });
@@ -104,7 +105,9 @@ export function MiniAppRuntimeProvider({ manifest, session, i18n, notify, runtim
           },
         }, {
           chainId, manifest, writableChains, i18n, notify, readIpfsText, binanceTokenMarket,
-          releaseContext: verifiedWallet ? releaseContext : undefined, approvalScope: lifetime.current,
+          // Keep the preview write restriction even when the wallet is ineligible.
+          releaseContext: verifiedWallet ? releaseContext : releaseContext?.preview ? { preview: true } : undefined,
+          approvalScope: lifetime.current,
         });
         chainSdks.set(chainId, chainSdk);
       }

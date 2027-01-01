@@ -1709,6 +1709,12 @@
       "sdkMethods": ["isNftApprovedForAll", "setNftApprovalForAll"],
       "reviewRule": "manual-review/erc1155-approval",
       "policy": "One fixed NFT and operator per standalone v2 release. Live Workbench approval and verified host release required for grants. Raw setApprovalForAll is blocked.",
+      "reviewedPreview": {
+        "runtimeFeature": "sdkFeatures.appErc1155ApprovalPreview",
+        "version": 1,
+        "policy": "Before Portal binding, only an authorized preview origin and tester can use the host's verified package and live Workbench preview decision. Grants and revocations send real BSC mainnet transactions. App declarations and methods stay unchanged.",
+        "documentation": "docs/mini-app-wallet.md#reviewed-preview-before-portal-binding"
+      },
       "documentation": "docs/mini-app-wallet.md#erc-1155-operator-approval"
     },
     "erc20Reads": {

@@ -6,16 +6,21 @@ import type { FlapChainSdk, FlapWalletRuntime } from "./flapChainRuntime";
 import { isStandaloneMiniApp } from "./miniApp";
 import type { Address, VaultManifest } from "./types";
 
+type ReleaseIdentity = Readonly<{
+  registryChainId: number;
+  slug: string;
+  artifactId: string;
+  version: string;
+  releaseManifestHash: `0x${string}`;
+  assetHashes: Readonly<{ manifestSha256: string; componentSha256: string }>;
+}>;
+
 export type ReleaseContext =
-  | Readonly<{ preview: true }>
+  | (ReleaseIdentity & Readonly<{ preview: false }>)
   | Readonly<{
-      preview: false;
-      registryChainId: number;
-      slug: string;
-      artifactId: string;
-      version: string;
-      releaseManifestHash: `0x${string}`;
-      assetHashes: Readonly<{ manifestSha256: string; componentSha256: string }>;
+      preview: true;
+      /** Host-verified package, exact preview origin and independently authorized tester. */
+      reviewedNftApproval?: ReleaseIdentity & Readonly<{ origin: string; tester: Address }>;
     }>;
 export interface FlapNftApprovalTarget { contractId: string; token: Address }
 export interface FlapNftApprovalRequest extends FlapNftApprovalTarget { approved: boolean }
@@ -29,6 +34,12 @@ const ABI = parseAbi([
 ]);
 // Keep host validation and confirmation private across App mounts.
 const confirmGrant = typeof globalThis.confirm === "function" ? globalThis.confirm.bind(globalThis) : undefined;
+// Capture the host origin before App import. Workbench must independently
+// authorize this exact origin and the Worker checks its own origin too.
+const hostLocation = globalThis.location;
+const previewOrigin = hostLocation?.protocol === "https:" && hostLocation.hostname !== "flap.sh"
+  && !hostLocation.hostname.endsWith(".flap.sh") && !hostLocation.hostname.endsWith(".") ? hostLocation.origin : undefined;
+const lowerCase = String.prototype.toLowerCase;
 const { apply, ownKeys } = Reflect;
 const { defineProperties, freeze, getPrototypeOf, getOwnPropertyDescriptor, hasOwn, keys: objectKeys, prototype: objectPrototype } = Object;
 const DecisionPromise = Promise;
@@ -79,8 +90,21 @@ function exactKeys(value: unknown, keys: readonly string[]): value is Record<str
   return true;
 }
 
-function approvalTarget(release: ReleaseContext | undefined, manifest: VaultManifest, chainId: number, contractId: string, pair: Pair) {
-  requireRule(release?.preview === false && chainId === 56 && release.registryChainId === chainId
+function approvalTarget(context: ReleaseContext | undefined, manifest: VaultManifest, chainId: number, contractId: string, pair: Pair, account: Address) {
+  requireRule(context && hasOwn(context, "preview"), "unverified-release");
+  const preview = context.preview === true ? context.reviewedNftApproval : undefined;
+  if (context.preview === true) {
+    requireRule(exactKeys(context, ["preview", "reviewedNftApproval"])
+      && exactKeys(preview, ["registryChainId", "slug", "artifactId", "version", "releaseManifestHash", "assetHashes", "origin", "tester"])
+      && exactKeys(preview.assetHashes, ["manifestSha256", "componentSha256"])
+      && previewOrigin && preview.origin === previewOrigin && typeof preview.tester === "string"
+      && isAddress(preview.tester, { strict: false }) && !/^0x0{40}$/i.test(preview.tester)
+      && apply(lowerCase, preview.tester, []) === apply(lowerCase, account, []), "preview-unavailable");
+  } else {
+    requireRule(context.preview === false && !hasOwn(context, "reviewedNftApproval"), "unverified-release");
+  }
+  const release = context.preview ? preview : context;
+  requireRule(release && chainId === 56 && release.registryChainId === chainId
     && release.slug === manifest.slug && release.artifactId === manifest.artifactId
     && /^vaultui_[a-z0-9]+(?:-[a-z0-9]+)*_[0-9A-HJKMNPQRSTVWXYZ]{26}$/.test(release.artifactId)
     && typeof release.version === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(release.version)
@@ -94,6 +118,7 @@ function approvalTarget(release: ReleaseContext | undefined, manifest: VaultMani
     manifestSha256: release.assetHashes.manifestSha256.toLowerCase(),
     componentSha256: release.assetHashes.componentSha256.toLowerCase(),
     chainId, contractId, token: pair.token, operator: pair.operator,
+    ...(preview ? { previewOrigin: preview.origin } : {}),
   };
 }
 
@@ -108,14 +133,19 @@ function matchesTarget(value: unknown, target: ApprovalTarget) {
 }
 
 // Never resolve risk copy via an App's i18n dictionary.
-function confirmApproval(locale: string, chain: string, { contractId, token, operator }: ApprovalTarget) {
+function confirmApproval(locale: string, chain: string, { contractId, token, operator }: ApprovalTarget, preview = false) {
   const pair = `${chain} (56)\nNFT: ${token}\n${contractId}: ${operator}`;
+  const warning = !preview ? "" : locale.startsWith("zh")
+    ? "预览环境也会在 BSC 主网进行真实授权。\n"
+    : locale.startsWith("ko")
+      ? "미리보기에서도 BSC 메인넷에 실제 승인이 등록됩니다.\n"
+      : "This preview grants real approval on BSC mainnet.\n";
   const message = locale.startsWith("zh")
     ? "授权后，此市场可以转移你在该合约中当前及未来持有的全部 NFT，包括未挂单的份额。撤单、下架或平台撤回审批均不会取消授权，直至你在链上撤销。是否继续？"
     : locale.startsWith("ko")
       ? "이 마켓은 판매 등록하지 않은 지분을 포함해 이 계약에서 현재 보유하거나 앞으로 받는 모든 NFT를 전송할 수 있습니다. 주문 취소, 앱 삭제 또는 플랫폼 승인 철회 후에도 온체인에서 직접 취소할 때까지 권한이 유지됩니다. 계속하시겠습니까?"
       : "This market can transfer every NFT you hold now or receive later in this contract, including unlisted shares. Cancelling orders, delisting the app or withdrawing platform approval leaves this permission active until you revoke it on-chain. Continue?";
-  requireRule(confirmGrant?.(`${pair}\n\n${message}`) === true, "cancelled");
+  requireRule(confirmGrant?.(`${warning}${pair}\n\n${message}`) === true, "cancelled");
 }
 
 export function createNftApprovalSdk({
@@ -167,7 +197,7 @@ export function createNftApprovalSdk({
         const pair = resolve(input, true);
         const { approved } = input;
         requireRule(typeof approved === "boolean", "invalid-request");
-        const target = approvalTarget(release, manifest, chainId, pair.contractId, pair);
+        const target = approvalTarget(release, manifest, chainId, pair.contractId, pair, account);
         let walletChanged = false;
         // A final account snapshot cannot detect a change away and back while
         // a request is pending. Subscribe before the first asynchronous step.
@@ -181,13 +211,13 @@ export function createNftApprovalSdk({
           requireRule(scope.active && scope.revision === revision && !walletChanged, "context-changed");
           const current = resolve(input, true);
           requireRule(input.approved === approved && matchesTarget(
-            approvalTarget(releaseContext, manifest, chainId, current.contractId, current), target,
+            approvalTarget(releaseContext, manifest, chainId, current.contractId, current, account), target,
           ), "context-changed");
           requireTrustedPromises();
         };
         requireRule(await hostResult(read(pair, account)) !== approved, "already-in-requested-state");
         assertActive();
-        if (approved) confirmApproval(locale, chainName, target);
+        if (approved) confirmApproval(locale, chainName, target, release?.preview);
         assertActive();
         const call = () => {
           const args = [target.operator, approved];

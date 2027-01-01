@@ -194,13 +194,14 @@ The template and Workbench use their enclosing host wallet provider, without inj
 
 Workbench prints `review.standaloneWallet` and displays the complete declared policy for human review. Upload, source hash, endpoint, asset and npm provenance checks remain required. New helper/policy files are explicitly included in Vercel validator tracing. No contract or endpoint receives implicit approval.
 
-The published stable runtime is `0.1.38` on latest, with source `1220ee9813f73eafd434decb365a08ae6a681445`. Hosts must pin the same exact package and lockfile with matching validation inputs; source ZIPs retain the exact published version/gitHead and matching runtime/build/protocol inputs. App commands and CI use main/latest. Local canaries and mock transports remain integration tests, not uploaded ZIP provenance or proof of a project’s live launch/trade/claim flow. See [release status](main-migration.md).
+Verify the published npm version and gitHead before updating consumer pins. Hosts and Workbench must use the same exact package and matching validation inputs. Source ZIPs retain their published version, gitHead and runtime, build and protocol inputs. Local canaries and mock transports cover integration tests only. See [release status](main-migration.md).
 
 ## ERC-1155 operator approval
 
-This feature requires a standalone v2 Mini App, BSC mainnet (56), a Runtime
-with `sdkFeatures.appErc1155Approval = 1`, and a host that passes the verified
-Portal release to the Runtime. Stable 0.1.56 does not support this feature.
+This feature requires a standalone v2 Mini App, BSC mainnet (56) and a Runtime
+with `sdkFeatures.appErc1155Approval = 1`. Production hosts must pass the
+verified Portal release. A [reviewed preview](#reviewed-preview-before-portal-binding)
+can test this permission before binding.
 
 The raw `setApprovalForAll` restriction applies to standalone Apps. Bound
 Vaults retain their existing contract target and selector checks.
@@ -266,6 +267,63 @@ wallet or an isolated host and must never fall back to client acquisition.
 
 Without these capabilities, the Runtime rejects grants and revocations before
 prompting. State reads remain available.
+
+#### Reviewed preview before Portal binding
+
+**This test sends real BSC mainnet transactions.** Use a dedicated test
+wallet. The market can transfer all current and future holdings under the
+NFT contract. Closing the preview leaves the permission active. Revoke it
+on-chain and check the result after testing.
+
+Require `sdkFeatures.appErc1155ApprovalPreview = 1`, host support and the
+Workbench preview endpoint. Until all three are deployed, keep ERC-1155
+previews read-only. App code uses the same manifest and SDK methods.
+
+Before importing any App module, the host must authorize the exact HTTPS
+origin and tester address from trusted configuration or a trusted service.
+Never derive permission from `artifactPath`, the App manifest or the fact
+that a wallet is connected. Verify the release manifest and every artifact
+hash against the reviewed package. Prepare the wallet session above for
+the matching tester, then supply this `releaseContext` to `MiniAppRuntimeProvider`.
+
+```ts
+const releaseContext = {
+  preview: true,
+  reviewedNftApproval: {
+    registryChainId: 56, slug, artifactId, version, releaseManifestHash,
+    assetHashes: { manifestSha256, componentSha256 },
+    origin: authorizedPreviewOrigin,
+    tester: authorizedTestWallet,
+  },
+} as const
+```
+
+The Runtime checks the actual origin and wallet against the host's values.
+It excludes `flap.sh` and its subdomains from preview access. Only the
+declared NFT grant and revocation can use this session. Plain
+`{ preview: true }` and fixture sessions remain read-only for this feature.
+
+For each write the Worker sends a GET to
+`https://workbench.utter.cash/api/runtime/approval/preview`. The query
+contains the v1 target fields and one extra field, `previewOrigin`. The
+tester address stays in the host. Workbench returns the following typed
+target with lower-case hashes and contract addresses.
+
+```ts
+const target = {
+  protocolVersion: 1, permission: "erc1155Approval", registryChainId: 56,
+  slug, artifactId, version, releaseManifestHash, manifestSha256, componentSha256,
+  chainId: 56, contractId, token, operator, previewOrigin: authorizedPreviewOrigin,
+}
+```
+
+Workbench must require an exact allowlisted `Origin` matching `previewOrigin`,
+allow CORS only for that origin, and check the signed review, release hashes,
+proxies, beacon and implementations. Only the Portal binding check is omitted.
+The response must contain exactly `status`, a positive integer `revision`
+and the full matching `target`, including `previewOrigin`. Grants require
+`approved`. Matching `revoked` or `expired` decisions allow only revocation.
+The production endpoint and binding requirement stay unchanged.
 
 #### App declaration
 

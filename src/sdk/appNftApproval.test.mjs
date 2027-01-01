@@ -8,9 +8,10 @@ import { encodeFunctionData, parseAbi } from "viem";
 const bundled = buildSync({ entryPoints: ["src/sdk/flapChainRuntime.ts"], bundle: true, platform: "node", format: "esm", write: false });
 // Run the actual worker source against the local transport. The browser suite
 // checks the native Worker boundary, including transient prototype changes.
+const previewOrigin = "https://preview.example";
 const host = {
   fetch() { throw new Error("No review fixture"); }, confirm() { return false; }, now: Date.now,
-  startTimer: setTimeout, workers: [], mode: "normal",
+  startTimer: setTimeout, workers: [], mode: "normal", workerOrigin: previewOrigin,
 };
 const decode = TextDecoder.prototype.decode;
 class WorkerDecoder extends TextDecoder {
@@ -39,7 +40,7 @@ class ReviewWorker extends EventTarget {
       return;
     }
     void this.source.then(async source => {
-      const self = { postMessage: result => {
+      const self = { origin: host.workerOrigin, postMessage: result => {
         const event = new MessageEvent("message", { data: result });
         if (!this.stopped) this.dispatchEvent(Object.defineProperty(event, "isTrusted", { value: true }));
       } };
@@ -49,20 +50,23 @@ class ReviewWorker extends EventTarget {
   }
   terminate() { this.stopped = true; }
 }
-async function loadRuntime(Worker = ReviewWorker) {
-  const { Worker: original, confirm, setTimeout } = globalThis;
+async function loadRuntime(Worker = ReviewWorker, origin = previewOrigin) {
+  const { Worker: original, confirm, setTimeout, location } = globalThis;
   const now = Date.now;
   try {
     Date.now = () => host.now();
     globalThis.setTimeout = (...args) => host.startTimer(...args);
     globalThis.Worker = Worker;
+    globalThis.location = new URL(origin);
     globalThis.confirm = message => host.confirm(message);
-    return await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString("base64")}#nft-approval-${Worker?.name}`);
+    return await import(`data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].text).toString("base64")}#nft-approval-${Worker?.name}-${encodeURIComponent(origin)}`);
   } finally {
     Date.now = now;
     globalThis.setTimeout = setTimeout;
     if (original === undefined) delete globalThis.Worker;
     else globalThis.Worker = original;
+    if (location === undefined) delete globalThis.location;
+    else globalThis.location = location;
     if (confirm === undefined) delete globalThis.confirm;
     else globalThis.confirm = confirm;
   }
@@ -87,6 +91,12 @@ const expected = {
   ...release.assetHashes, chainId: 56, ...target, operator,
 };
 const decision = { status: "approved", revision: 1, target: expected };
+const previewDecision = { ...decision, target: { ...expected, previewOrigin } };
+function reviewedPreview(patch = {}) {
+  const identity = structuredClone(release);
+  delete identity.preview;
+  return { preview: true, reviewedNftApproval: { ...identity, origin: previewOrigin, tester: owner, ...patch } };
+}
 const abi = parseAbi(["function setApprovalForAll(address operator,bool approved)"]);
 
 function fixture(t, overrides = {}) {
@@ -94,6 +104,7 @@ function fixture(t, overrides = {}) {
   host.mode = "normal";
   t.after(() => {
     host.mode = "normal";
+    host.workerOrigin = previewOrigin;
     for (const worker of host.workers) {
       assert.equal(worker.stopped, true);
       assert.equal(resolveObjectURL(worker.url), undefined);
@@ -153,6 +164,99 @@ test("NFT state reads need only a declared fixed pair, even in preview", async t
   assert.deepEqual(call.args, [owner, operator]);
   for (const bad of [{ ...target, operator }, grant, { ...target, token: owner }]) await assert.rejects(f.sdk.isNftApprovedForAll(bad));
   await assert.rejects(f.sdk.setNftApprovalForAll(revoke));
+  assert.deepEqual(f.sent(), []);
+});
+
+test("reviewed previews use a separate live decision per write and keep the tester out of the Worker", async t => {
+  const f = fixture(t, { releaseContext: reviewedPreview() });
+  f.state.response = () => Response.json(previewDecision);
+  assert.equal(await f.sdk.setNftApprovalForAll(grant), hash);
+  for (const status of ["revoked", "expired"]) {
+    f.state.response = () => Response.json({ ...previewDecision, status });
+    f.state.approved = false;
+    await assert.rejects(f.sdk.setNftApprovalForAll(grant), /not-approved/);
+    f.state.approved = true;
+    assert.equal(await f.sdk.setNftApprovalForAll(revoke), hash);
+  }
+  assert.deepEqual(f.sent().map(([, call]) => call.args), [[operator, true], [operator, false], [operator, false]]);
+  const requests = f.calls.filter(([method]) => method === "fetch");
+  assert.equal(requests.length, 5);
+  for (const [, url] of requests) {
+    assert.equal(url.origin + url.pathname, "https://workbench.utter.cash/api/runtime/approval/preview");
+    assert.equal(url.searchParams.get("previewOrigin"), previewOrigin);
+    assert(!url.toString().includes(owner));
+  }
+  assert.deepEqual(host.workers[0].input, { target: previewDecision.target, approved: true });
+});
+
+test("production and preview decisions cannot be interchanged or reused on a different preview origin", async t => {
+  const f = fixture(t, { releaseContext: reviewedPreview() });
+  const production = f.create({ releaseContext: release });
+  f.state.response = () => Response.json(previewDecision);
+  await assert.rejects(production.setNftApprovalForAll(grant), /not-approved/);
+  for (const response of [decision, { ...previewDecision, status: "inactive" },
+    { ...previewDecision, target: { ...previewDecision.target, previewOrigin: "https://other.example" } },
+    { ...previewDecision, target: { ...previewDecision.target, componentSha256: "c".repeat(64) } }]) {
+    f.state.response = () => Response.json(response);
+    await assert.rejects(f.sdk.setNftApprovalForAll(grant), /not-approved/);
+  }
+  const calls = f.calls.filter(([method]) => method === "fetch").length;
+  host.workerOrigin = "https://other.example";
+  f.state.response = () => Response.json(previewDecision);
+  await assert.rejects(f.sdk.setNftApprovalForAll(grant), /not-approved/);
+  assert.equal(f.calls.filter(([method]) => method === "fetch").length, calls);
+  assert.deepEqual(f.sent(), []);
+});
+
+test("a reviewed preview must match the actual HTTPS host, authorized tester, release and prepared wallet", async t => {
+  const f = fixture(t, { releaseContext: reviewedPreview() });
+  for (const origin of ["https://flap.sh", "https://www.flap.sh", "http://preview.example"]) {
+    const { createFlapChainSdk } = await loadRuntime(ReviewWorker, origin);
+    const sdk = createFlapChainSdk(f.runtime, { ...f.input, releaseContext: reviewedPreview({ origin }) });
+    await assert.rejects(sdk.setNftApprovalForAll(grant), /preview-unavailable/);
+  }
+  for (const patch of [{ origin: "https://other.example" }, { tester: operator }, { tester: undefined },
+    { registryChainId: 97 }, { assetHashes: {} }, { version: "" }, { preview: false }, { arbitrary: true }]) {
+    const sdk = f.create({ releaseContext: reviewedPreview(patch) });
+    await assert.rejects(sdk.setNftApprovalForAll(grant));
+  }
+  f.runtime.readOnly = true;
+  await assert.rejects(f.sdk.setNftApprovalForAll(grant), /Preview fixtures/);
+  f.runtime.readOnly = false;
+  f.runtime.assertWalletSession = () => false;
+  await assert.rejects(f.sdk.setNftApprovalForAll(grant), /session-unavailable/);
+  assert.deepEqual(f.calls, []);
+});
+
+test("preview sessions do not unlock ordinary App writes or transfers", async t => {
+  const f = fixture(t);
+  const buy = { address: operator, abi: parseAbi(["function buy()"]), functionName: "buy", args: [] };
+  for (const releaseContext of [reviewedPreview(), { preview: true }]) {
+    const sdk = f.create({ releaseContext });
+    await assert.rejects(sdk.writeContract(buy), /Preview fixtures/);
+    await assert.rejects(sdk.sendTransaction({ to: operator, data: encodeFunctionData(buy) }), /Preview fixtures/);
+    await assert.rejects(sdk.approveErc20({ ...target, amount: 1n }), /Preview fixtures/);
+    await assert.rejects(sdk.approveQuote({}), /Preview fixtures/);
+  }
+  assert.deepEqual(f.calls, []);
+});
+
+test("preview confirmation warns about mainnet and the tester is rechecked at wallet handoff", async t => {
+  const f = fixture(t, { releaseContext: reviewedPreview() });
+  f.state.confirm = false;
+  for (const [locale, warning] of [["zh-CN", "BSC 主网"], ["ko", "BSC 메인넷"], ["en", "BSC mainnet"]]) {
+    const sdk = f.create({ i18n: { ...f.input.i18n, locale } });
+    await assert.rejects(sdk.setNftApprovalForAll(grant), /cancelled/);
+    assert(f.calls.at(-1)[1].includes(warning));
+  }
+  f.state.confirm = true;
+  f.state.response = () => Response.json(previewDecision);
+  const write = f.runtime.writeNftApproval;
+  f.runtime.writeNftApproval = (...args) => {
+    f.input.releaseContext.reviewedNftApproval.tester = operator;
+    return write(...args);
+  };
+  await assert.rejects(f.sdk.setNftApprovalForAll(grant), /preview-unavailable/);
   assert.deepEqual(f.sent(), []);
 });
 
@@ -478,6 +582,7 @@ test("non-standalone, old host, preview, unknown release, wrong chain and forged
   const f = fixture(t);
   for (const releaseContext of [
     undefined, { preview: true }, { ...release, preview: undefined }, { ...release, registryChainId: 97 },
+    { ...release, reviewedNftApproval: reviewedPreview().reviewedNftApproval },
     { ...release, slug: "other" }, { ...release, artifactId: "other" }, { ...release, version: "../other" },
     { ...release, releaseManifestHash: "0x" + "0".repeat(64) }, { ...release, releaseManifestHash: "0xa" },
     { ...release, assetHashes: {} }, { ...release, assetHashes: { ...release.assetHashes, manifestSha256: "0".repeat(64) } },
