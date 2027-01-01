@@ -1,5 +1,7 @@
 import { isAddress, isHex, decodeFunctionData, encodeFunctionData, parseAbi, type TransactionReceipt } from "viem";
 import { createAppWalletContracts } from "./appWalletContracts";
+import { cloneWalletInput, hasAppErc1155Approval, SET_APPROVAL_FOR_ALL_SELECTOR } from "./appWalletPolicy.mjs";
+import { createNftApprovalSdk, type FlapNftApprovalRequest, type FlapNftApprovalTarget, type ReleaseContext } from "./appNftApproval";
 import { erc20Abi } from "./erc20";
 import { createIpfsTextReader } from "./ipfsText";
 import { readFsiJson } from "./fsi";
@@ -9,6 +11,7 @@ import { resolveSafeContractWriteFeeOverrides } from "./contractWriteFees";
 import { readContractEventsInBlockRanges } from "./contractEvents";
 import type { Address, ContractReadRequest, ContractWriteRequest, ContractEventRequest, FlapI18n, FlapNotify, FlapWallet, MediaUploader, MediaUploadOptions, SimulateResult, VaultManifest } from "./types";
 
+const hasOwn = Object.hasOwn;
 const erc20ApprovalAbi = parseAbi([
   "function approve(address spender,uint256 amount) returns (bool)",
   "function allowance(address owner,address spender) view returns (uint256)",
@@ -41,6 +44,8 @@ export interface FlapChainSdk extends BinanceTokenMarketSdk {
   readErc20Balance(token: Address): Promise<bigint>;
   readErc20Approval(target: FlapErc20ApprovalTarget): Promise<{ allowance: bigint; decimals: number }>;
   approveErc20(request: FlapErc20ApprovalRequest): Promise<Address>;
+  isNftApprovedForAll(target: FlapNftApprovalTarget): Promise<boolean>;
+  setNftApprovalForAll(request: FlapNftApprovalRequest): Promise<Address>;
   sendTransaction(request: FlapSendTransactionRequest): Promise<Address>;
   waitForTx(hash: Address): Promise<FlapTransactionReceipt>;
   getGasPrice(): Promise<bigint>;
@@ -68,12 +73,20 @@ export interface FlapWalletRuntime {
   /** Authorize the reviewed Launcher for this host context and resolve its ERC20 quote token and cap. */
   resolvePresaleApproval?(input: { chainId: number; policyId: string; factory: Address; launcher: Address }): Promise<{ quoteToken: Address; maxApprovalWei: bigint }>;
   getAccount(): FlapWalletAccount;
+  /** Required for ERC-1155 writes. Report intervening wallet changes even if React batches updates. */
+  watchAccount?(onChange: () => void): () => void;
   connect(): void;
   disconnect(): void;
   switchChain(chainId: number): Promise<void>;
   readContract(chainId: number, request: ContractReadRequest): Promise<unknown>;
   simulateContract(chainId: number, request: ContractWriteRequest & { account: Address }): Promise<unknown>;
   writeContract(chainId: number, request: ContractWriteRequest & { account: Address }): Promise<Address>;
+  /** Required on every write in an App declaring ERC-1155 approval. Check
+   * the prebound wallet synchronously. Return true or throw on failure. */
+  assertWalletSession?(chainId: number, account: Address): true;
+  /** ERC-1155 adapters must have the wallet ready before importing App code.
+   * Immediately submit buildRequest() once. Resolve only with the hash. */
+  writeNftApproval?(chainId: number, account: Address, buildRequest: () => ContractWriteRequest & { account: Address }): Promise<Address>;
   sendTransaction(chainId: number, request: FlapSendTransactionRequest & { account: Address }): Promise<Address>;
   waitForTx(chainId: number, hash: Address): Promise<FlapTransactionReceipt>;
   getCode(chainId: number, address: Address): Promise<`0x${string}` | undefined>;
@@ -98,18 +111,23 @@ function assertValue(value?: bigint) {
 }
 export function createFlapChainSdk(runtime: FlapWalletRuntime, input: {
   chainId: number; manifest: VaultManifest; writableChains: readonly number[]; i18n: FlapI18n; notify: FlapNotify;
+  releaseContext?: ReleaseContext;
+  approvalScope?: { active: boolean; revision: number; nftApprovalBusy: boolean };
   readIpfsText?: (cid: string, path?: string) => Promise<string>;
   binanceTokenMarket?: BinanceTokenMarketSdk;
 }): FlapChainSdk {
   const { chainId, i18n, notify } = input;
-  const manifest = structuredClone(input.manifest);
-  const binanceEndpoints = structuredClone(manifest.endpoints);
+  const manifest = cloneWalletInput(input.manifest);
+  const binanceEndpoints = cloneWalletInput(manifest.endpoints);
   const binanceTokenMarket = input.binanceTokenMarket ?? createBinanceTokenMarketSdk(() => binanceEndpoints);
   const writableChains = [...input.writableChains];
   const chain = runtime.chains.find((item) => item.id === chainId);
   if (!Number.isSafeInteger(chainId) || !chain) throw new Error(`Unsupported host chain ${chainId}.`);
   const chainName = chain.name;
   const appPolicy = manifest.appModel === "standalone" ? createAppWalletContracts(runtime, chainId, manifest) : undefined;
+  // The same App can also request normal writes on other declared chains.
+  // Never let one of those enter the legacy, on-demand wallet acquisition path.
+  const needsSession = !!appPolicy && hasAppErc1155Approval(manifest.walletContracts);
   function writeAccount(expected?: Address) {
     runtime.assertActive?.();
     if (runtime.readOnly) throw new Error("Preview fixtures cannot authorize transactions.");
@@ -118,14 +136,25 @@ export function createFlapChainSdk(runtime: FlapWalletRuntime, input: {
     if (!account.isConnected || !account.address) throw new Error("Connect the host wallet before using wallet actions.");
     if (account.chainId !== chainId) throw new Error(`Switch the host wallet to ${chainName} before using wallet actions.`);
     if (expected && expected.toLowerCase() !== account.address.toLowerCase()) throw new Error("The host wallet account changed. Review the transaction again.");
+    if (needsSession) {
+      if (!hasOwn(runtime, "writeNftApproval") || typeof runtime.writeNftApproval !== "function") {
+        throw new Error("app-wallet/erc1155-writer-unavailable");
+      }
+      if (!hasOwn(runtime, "assertWalletSession") || typeof runtime.assertWalletSession !== "function"
+          || runtime.assertWalletSession(chainId, account.address) !== true) {
+        throw new Error("app-wallet/session-unavailable");
+      }
+    }
     return account.address;
   }
   async function prepareWrite(request: ContractWriteRequest) {
     const account = writeAccount(request.account);
     const prepared = appPolicy?.snapshot(request);
-    const snapshot = prepared?.request ?? structuredClone(request);
+    const snapshot = prepared?.request ?? cloneWalletInput(request);
     assertValue(snapshot.value);
     const fees = await resolveSafeContractWriteFeeOverrides(snapshot, () => runtime.getGasPrice(chainId), chainId);
+    // Standalone policy rejects raw operator approvals. Bound Vaults delegate
+    // to the Vault provider's existing target and selector checks.
     const { call, presaleQuoteToken } = appPolicy && prepared
       ? await appPolicy.validate(prepared, true, account)
       : { call: contractRequest(snapshot), presaleQuoteToken: undefined };
@@ -186,12 +215,25 @@ export function createFlapChainSdk(runtime: FlapWalletRuntime, input: {
     requiredChainId: chainId, requiredChainLabel: chain.name,
     get isConnected() { return runtime.getAccount().isConnected; },
     get isWrongNetwork() { const account = runtime.getAccount(); return account.isConnected && account.chainId !== chainId; },
-    canSwitchChain: !runtime.readOnly, get isSwitchingChain() { return switchingChain; },
-    connect: () => runtime.connect(), disconnect: () => runtime.disconnect(),
-    switchChain: async () => { if (runtime.readOnly) throw new Error("Preview fixtures cannot switch a wallet."); switchingChain = true; try { await runtime.switchChain(chainId); } finally { switchingChain = false; } },
+    canSwitchChain: !runtime.readOnly && !needsSession, get isSwitchingChain() { return switchingChain; },
+    connect: () => runtime.connect(),
+    disconnect: () => {
+      if (needsSession) throw new Error("app-wallet/session-change-requires-host");
+      runtime.disconnect();
+    },
+    switchChain: async () => {
+      if (needsSession) throw new Error("app-wallet/session-change-requires-host");
+      if (runtime.readOnly) throw new Error("Preview fixtures cannot switch a wallet.");
+      switchingChain = true;
+      try { await runtime.switchChain(chainId); } finally { switchingChain = false; }
+    },
   };
   return {
     context: { chainId, manifest }, i18n, notify, wallet,
+    ...createNftApprovalSdk({
+      runtime, chainId, chainName, locale: i18n?.locale ?? "en", manifest: input.manifest,
+      writeAccount, policy: appPolicy?.nftApproval, releaseContext: input.releaseContext, scope: input.approvalScope,
+    }),
     resolveContract: async (id, args) => { if (!appPolicy) throw new Error("Use the Vault SDK's resolveContract for bound targets."); return appPolicy.resolveContract(id, args); },
     readContract: async <T,>(request: ContractReadRequest) => {
       const call = appPolicy ? (await appPolicy.validate(appPolicy.snapshot(request), false)).call : contractRequest(request);
@@ -310,9 +352,10 @@ export function createFlapChainSdk(runtime: FlapWalletRuntime, input: {
       return runtime.writeContract(chainId, call);
     },
     sendTransaction: async (request) => {
-      request = structuredClone(request);
+      request = cloneWalletInput(request);
       const account = writeAccount(); assertAddress(request.to); assertValue(request.value);
       if (!appPolicy || !request.data || !isHex(request.data, { strict: true }) || request.data.length % 2 !== 0) throw new Error("Raw transactions require declared App contract calldata.");
+      if (request.data.slice(0, 10).toLowerCase() === SET_APPROVAL_FOR_ALL_SELECTOR) throw new Error("app-wallet/forbidden-function");
       const root = appPolicy.roots.find((p) => p.definition.address.toLowerCase() === request.to.toLowerCase());
       if (!root) throw new Error("app-wallet/undeclared-target");
       const decoded = decodeFunctionData({ abi: root.writes, data: request.data });

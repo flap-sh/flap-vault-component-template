@@ -492,6 +492,20 @@
       "items": {
         "type": "object",
         "properties": {
+          "erc1155Approval": {
+            "type": "object",
+            "description": "One fixed ERC-1155 proxy for this BSC market. Requires a signed review per release.",
+            "additionalProperties": false,
+            "required": ["allowlist"],
+            "properties": {
+              "allowlist": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 1,
+                "items": { "$ref": "#/$defs/nonZeroAddress" }
+              }
+            }
+          },
           "erc20Approval": {
             "type": "object",
             "additionalProperties": false,

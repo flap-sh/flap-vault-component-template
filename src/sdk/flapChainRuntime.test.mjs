@@ -1,3 +1,4 @@
+import "./appNftApproval.test.mjs";
 import "./displayReadBatch.test.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";

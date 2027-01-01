@@ -3,7 +3,7 @@ import { checkResolvedContractDeclarations, checkResolvedContractSource, collect
 import { dynamicFsiQueryPrefix, collectFsiReadIssues, fsiFetchSafetyIssue, isFsiFetchTarget } from "./fsi-endpoint-policy.mjs";
 import { binanceFetchSafetyIssue, collectBinanceReadIssues, dynamicBinanceQueryPrefix, isBinanceFetchTarget } from "./binance-endpoint-policy.mjs";
 import { collectDeclaredFetchUrls, isDeclaredUrl, normalizeManifestEndpoints, parseUrl } from "./endpoint-declarations.mjs";
-import { dynamicTaxedQueryPrefix, taxedFetchSafetyIssue, isTaxedFetchTarget, queryFreeDeclarations, collectQueryEncoderMutationIssues } from "./taxed-endpoint-policy.mjs";
+import { dynamicTaxedQueryPrefix, taxedFetchSafetyIssue, isTaxedFetchTarget, queryFreeDeclarations, collectQueryGlobalMutationIssues } from "./taxed-endpoint-policy.mjs";
 import { collectIpfsContentIssues } from "./ipfs-content-policy.mjs";
 import { collectMiniAppRoutingIssues } from "./mini-app-routing-policy.mjs";
 import { collectCardImageMediaUsage } from "./card-image-media-policy.mjs";
@@ -1151,7 +1151,24 @@ function collectLexicalBindings(sourceFile) {
   function addBinding(name, node, scope, initializer = null, isConst = false) {
     if (!name || !scope) return;
     const entries = bindings.get(name) ?? [];
-    entries.push({ node, scope, initializer, isConst });
+    const isVar = ts.isVariableDeclaration(node) && ts.isVariableDeclarationList(node.parent)
+      && !(node.parent.flags & ts.NodeFlags.BlockScoped);
+    const hoisted = isVar || ts.isFunctionDeclaration(node);
+    if (hoisted) {
+      // Repeated var declarations refer to one binding. A function declaration
+      // with the same name supplies its initial value in either source order.
+      const previous = entries.findIndex((entry) => entry.scope === scope && entry.hoisted);
+      if (previous !== -1) {
+        if (isVar) return;
+        entries.splice(previous, 1);
+      }
+    }
+    // A body var starts with its parameter's value. Keep distinct identities:
+    // a closure created in a default initializer still captures the parameter.
+    const initialParameter = isVar && scope.parent && ts.isFunctionLike(scope.parent) && scope.parent.body === scope
+      ? entries.find((entry) => entry.scope === scope.parent && ts.isParameter(entry.node))
+      : undefined;
+    entries.push({ node, scope, initializer, isConst, hoisted, initialParameter });
     bindings.set(name, entries);
   }
 
@@ -1169,8 +1186,9 @@ function collectLexicalBindings(sourceFile) {
   function nearestScope(node, variableFlags = null) {
     let current = node.parent;
     if (variableFlags !== null && !(variableFlags & ts.NodeFlags.BlockScoped)) {
-      while (current && !ts.isFunctionLike(current) && !ts.isClassStaticBlockDeclaration(current) && !ts.isSourceFile(current)) current = current.parent;
-      return current ?? sourceFile;
+      while (current && !ts.isFunctionLike(current) && !ts.isClassStaticBlockDeclaration(current) && !ts.isModuleBlock(current) && !ts.isSourceFile(current)) current = current.parent;
+      // Body-scoped var declarations are invisible to parameter initializers.
+      return current?.body ?? current ?? sourceFile;
     }
     while (
       current &&
@@ -1190,11 +1208,11 @@ function collectLexicalBindings(sourceFile) {
   }
 
   const visit = (node) => {
-    // Ambient declarations are erased and never create runtime bindings.
-    if (node.flags & ts.NodeFlags.Ambient) return;
-    if (ts.isVariableDeclaration(node)) {
-      const declarationList = ts.isVariableDeclarationList(node.parent) ? node.parent : null;
-      const flags = declarationList?.flags ?? ts.NodeFlags.None;
+    // Erased declarations and type imports never create runtime bindings.
+    if ((node.flags & ts.NodeFlags.Ambient) || ts.isTypeOnlyImportDeclaration(node)) return;
+    // Catch bindings are scoped to their catch clause and handled below.
+    if (ts.isVariableDeclaration(node) && ts.isVariableDeclarationList(node.parent)) {
+      const flags = node.parent.flags;
       const scope = nearestScope(node, flags);
       const names = bindingNames(node.name);
       for (const name of names) {
@@ -1205,8 +1223,11 @@ function collectLexicalBindings(sourceFile) {
       for (const name of bindingNames(node.name)) addBinding(name, node, scope);
     } else if ((ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) && node.name) {
       addBinding(node.name.text, node, nearestScope(node));
-    } else if (ts.isFunctionExpression(node) && node.name) {
-      addBinding(node.name.text, node, node);
+    } else if ((ts.isFunctionExpression(node) || ts.isClassExpression(node)) && node.name) {
+      // A named function expression's self-reference is outside its parameters.
+      if (!ts.isFunctionExpression(node) || !node.parameters.some((param) => bindingNames(param.name).includes(node.name.text))) {
+        addBinding(node.name.text, node, node);
+      }
     } else if (ts.isImportClause(node)) {
       if (node.name) addBinding(node.name.text, node, sourceFile);
     } else if (ts.isImportSpecifier(node) || ts.isNamespaceImport(node) || ts.isImportEqualsDeclaration(node)) {
@@ -3280,9 +3301,11 @@ function collectManifestContractPolicy(manifest) {
   if (isStandaloneApp(manifest)) for (const contract of manifest.walletContracts ?? []) {
     const normalized = normalizeAddress(contract?.address); if (normalized) external.add(normalized);
     for (const spender of contract?.approvalSpenders ?? []) { const address = normalizeAddress(spender); if (address) external.add(address); }
-    for (const token of Array.isArray(contract?.erc20Approval?.allowlist) ? contract.erc20Approval.allowlist : []) {
-      const address = normalizeAddress(token);
-      if (address) external.add(address);
+    for (const policy of [contract?.erc20Approval, contract?.erc1155Approval]) {
+      for (const token of Array.isArray(policy?.allowlist) ? policy.allowlist : []) {
+        const address = normalizeAddress(token);
+        if (address) external.add(address);
+      }
     }
     for (const resolved of contract?.resolvedContracts ?? []) for (const spender of resolved?.approvalSpenders ?? []) { const address = normalizeAddress(spender); if (address) external.add(address); }
   }
@@ -4144,11 +4167,14 @@ function checkCode(vaultDir, manifest, i18n, manifestLocales) {
     };
     const queryBindings = collectLexicalBindings(querySourceFile);
     issues.push(...collectFsiReadIssues(querySourceFile, ts, manifest.endpoints, rel));
-    issues.push(...collectBinanceReadIssues(querySourceFile, ts, manifest.endpoints, rel, {
-      resolvePropertyKey: (expression) => resolveLexicalStaticString(expression, querySourceFile, queryBindings),
-    }));
-    issues.push(...collectQueryEncoderMutationIssues(querySourceFile, ts,
-      (encoder) => !hasVisibleLexicalBinding(encoder, querySourceFile, queryBindings), rel));
+    const resolvePropertyKey = (expression) => resolveLexicalStaticString(expression, querySourceFile, queryBindings);
+    issues.push(...collectBinanceReadIssues(querySourceFile, ts, manifest.endpoints, rel, { resolvePropertyKey }));
+    issues.push(...collectQueryGlobalMutationIssues(querySourceFile, ts,
+      (identifier) => !hasVisibleLexicalBinding(identifier, querySourceFile, queryBindings), rel, {
+        resolvePropertyKey,
+        resolveBinding: (identifier) => resolveVisibleLexicalBinding(identifier, querySourceFile, queryBindings),
+        initialBinding: (binding) => binding?.initialParameter,
+      }));
     const directFetchUsages = collectDirectFetchUsages(content, rel, declaredFetchUrls, manifest.endpoints);
     const allowedDirectFetchTargetRanges = directFetchUsages.filter((usage) => usage.allowed && usage.targetRange).map((usage) => usage.targetRange);
     const externalLinkUsages = collectExternalLinkUsages(scanContent, rel);
@@ -4737,7 +4763,8 @@ function collectManualReview(issues) {
       ruleId: item.ruleId,
     }));
 
-  return { standaloneWallet: issues.filter((x) => x.ruleId === "manual-review/standalone-wallet"), anyErc20Approvals: issues.filter((x) => x.ruleId === "manual-review/any-erc20-approval"), resolvedContracts: collectResolvedContractReview(issues), legacyDerivedWrites: issues.filter((x) => x.ruleId === "manual-review/legacy-derived-write-target"), nftAccountWithdrawals: collectNftAccountReview(issues), externalEndpoints, oracles, externalFrames, externalLinks, externalContracts, fullscreenLayouts, audioAssets: miniAppAudioAssets, miniAppAudioAssets, miniApp3D, vaultUI3D, miniApp3DFonts };
+  return { standaloneWallet: issues.filter((x) => x.ruleId === "manual-review/standalone-wallet"), erc1155Approvals: issues.filter((x) => x.ruleId === "manual-review/erc1155-approval"),
+    anyErc20Approvals: issues.filter((x) => x.ruleId === "manual-review/any-erc20-approval"), resolvedContracts: collectResolvedContractReview(issues), legacyDerivedWrites: issues.filter((x) => x.ruleId === "manual-review/legacy-derived-write-target"), nftAccountWithdrawals: collectNftAccountReview(issues), externalEndpoints, oracles, externalFrames, externalLinks, externalContracts, fullscreenLayouts, audioAssets: miniAppAudioAssets, miniAppAudioAssets, miniApp3D, vaultUI3D, miniApp3DFonts };
 }
 
 function buildCheckReport(folderName, issues) {
