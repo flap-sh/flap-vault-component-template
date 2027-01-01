@@ -207,10 +207,15 @@ Vaults retain their existing contract target and selector checks.
 
 Hosts must import the Runtime before evaluating any App modules. It captures
 the host's wallet snapshot, transport, decoding, validation and confirmation
-functions at import time. The Runtime parses and validates the response
-synchronously after reading the text. It rejects a review if it detects an
-inherited `Object.prototype.then`. The built-in Wagmi bridge supports both
-grants and revocations. Custom wallet adapters must provide both capabilities.
+functions at import time. The Runtime validates the response inside the
+stream reader and keeps the decision private to the request. It uses
+private promises with fixed `constructor` and `then` properties. If it detects
+changes to either property on `Promise.prototype`, or a `then` property on
+`Object.prototype`, it blocks the write. These checks leave host globals
+unchanged.
+
+The built-in Wagmi bridge supports both grants and revocations. Custom wallet
+adapters must return native promises and provide both capabilities.
 
 - `watchAccount(onChange)` reports every account or network change, even when
   the wallet immediately switches back. It must return an unsubscribe function.

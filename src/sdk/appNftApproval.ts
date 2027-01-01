@@ -39,10 +39,11 @@ const now = Date.now;
 // Retain the actual methods, too. Fetch responses and newly constructed
 // decoders still share their prototypes with the App.
 const { apply, ownKeys } = Reflect;
-const { getPrototypeOf, getOwnPropertyDescriptor, hasOwn, keys: objectKeys, prototype: objectPrototype } = Object;
+const { defineProperties, getPrototypeOf, getOwnPropertyDescriptor, hasOwn, keys: objectKeys, prototype: objectPrototype } = Object;
 const isSafeInteger = Number.isSafeInteger;
 const DecisionPromise = Promise;
-const then = DecisionPromise.prototype.then;
+const promisePrototype = DecisionPromise.prototype;
+const then = promisePrototype.then;
 const DecisionDecoder = globalThis.TextDecoder;
 const decode = DecisionDecoder?.prototype.decode;
 const getBody = globalThis.Response && getOwnPropertyDescriptor(Response.prototype, "body")?.get;
@@ -53,6 +54,26 @@ const canReadStream = [getReader, readChunk, releaseLock, decode].every(method =
 
 function requireRule(ok: unknown, reason: string): asserts ok {
   if (!ok) throw new Error(`app-wallet/erc1155-${reason}`);
+}
+
+function requireTrustedPromises() {
+  // Inspect descriptors without invoking a replacement getter.
+  requireRule(!hasOwn(objectPrototype, "then")
+    && getOwnPropertyDescriptor(promisePrototype, "constructor")?.value === DecisionPromise
+    && getOwnPropertyDescriptor(promisePrototype, "then")?.value === then, "decision-unavailable");
+}
+
+// Native await consults the constructor before deciding whether to call .then.
+// Subscribe with the host method and await only a private promise with both
+// properties pinned. Never change the wallet's promise or the page's globals.
+function hostResult<T>(source: Promise<T>): Promise<T> {
+  const result = new DecisionPromise<T>((resolve, reject) => {
+    apply(then, source, [resolve, reject]);
+  });
+  return defineProperties(result, {
+    constructor: { value: DecisionPromise },
+    then: { value: then },
+  });
 }
 
 function exactKeys(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
@@ -93,7 +114,8 @@ function matchesTarget(value: unknown, target: ApprovalTarget) {
   return true;
 }
 
-async function readDecisionText(response: Response): Promise<string> {
+async function readDecision(response: Response, validate: (text: string) => void): Promise<void> {
+  requireTrustedPromises();
   requireRule(getBody && canReadStream
     && response.status === 200 && !response.redirected
     && response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() === "application/json"
@@ -106,21 +128,23 @@ async function readDecisionText(response: Response): Promise<string> {
   let text = "";
   try {
     for (;;) {
-      const chunk = await apply(readChunk, reader, []);
+      const chunk = await hostResult(apply(readChunk, reader, []));
+      requireTrustedPromises();
       if (chunk.done) break;
       bytes += chunk.value.byteLength;
       requireRule(bytes <= MAX_BYTES, "decision-too-large");
       text += apply(decode, decoder, [chunk.value, { stream: true }]);
     }
-    return text + apply(decode, decoder, []);
+    // Neither the review text nor its parsed object goes through a promise.
+    validate(text + apply(decode, decoder, []));
   } finally {
     apply(releaseLock, reader, []);
   }
 }
 
 async function checkDecision(target: ApprovalTarget, approved: boolean) {
-  // A polluted prototype can also affect how fetch and stream promises settle.
-  requireRule(fetchDecision && !hasOwn(objectPrototype, "then"), "decision-unavailable");
+  requireTrustedPromises();
+  requireRule(fetchDecision, "decision-unavailable");
   const query = new URLSearchParams();
   const keys = objectKeys(target) as (keyof ApprovalTarget)[];
   for (let i = 0; i < keys.length; i++) {
@@ -130,28 +154,27 @@ async function checkDecision(target: ApprovalTarget, approved: boolean) {
   const controller = new AbortController();
   const deadline = now() + TIMEOUT_MS;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let verified = false;
   const load = async () => {
-    const response = await fetchDecision(`${APPROVAL_URL}?${query}`, {
+    const response = await hostResult(fetchDecision(`${APPROVAL_URL}?${query}`, {
       method: "GET", cache: "no-store", redirect: "error", credentials: "omit",
       referrerPolicy: "no-referrer", signal: controller.signal,
-    });
-    return await readDecisionText(response);
+    }));
+    await hostResult(readDecision(response, text => {
+      const result: unknown = parseDecision(text);
+      verified = exactKeys(result, ["status", "revision", "target"])
+        && typeof result.revision === "number" && isSafeInteger(result.revision) && result.revision > 0
+        && matchesTarget(result.target, target)
+        && (result.status === "approved" || (!approved && (result.status === "revoked" || result.status === "expired")));
+    }));
   };
   try {
-    // Do not let a later replacement of Promise.race or .then supply a decision.
-    const text = await new DecisionPromise<string>((resolve, reject) => {
+    await hostResult(new DecisionPromise<void>((resolve, reject) => {
       timer = setTimeout(() => reject(new Error("app-wallet/erc1155-decision-timeout")), TIMEOUT_MS);
       apply(then, load(), [resolve, reject]);
-    });
-    // Only primitive text crosses the async boundary. Parse and validate it
-    // synchronously so a Promise never inspects a decision's inherited "then".
-    requireRule(typeof text === "string" && !hasOwn(objectPrototype, "then"), "decision-unavailable");
-    const result: unknown = parseDecision(text);
-    requireRule(now() < deadline && exactKeys(result, ["status", "revision", "target"])
-      && typeof result.revision === "number" && isSafeInteger(result.revision) && result.revision > 0
-      && matchesTarget(result.target, target)
-      && (result.status === "approved" || (!approved && (result.status === "revoked" || result.status === "expired"))),
-    "not-approved");
+    }));
+    requireTrustedPromises();
+    requireRule(verified && now() < deadline, "not-approved");
     return deadline;
   } finally {
     clearTimeout(timer);
@@ -208,6 +231,7 @@ export function createNftApprovalSdk({
       return approved;
     },
     async setNftApprovalForAll(input) {
+      requireTrustedPromises();
       requireRule(scope.active && !scope.nftApprovalBusy, "unavailable");
       scope.nftApprovalBusy = true;
       let stopWatching: (() => void) | undefined;
@@ -233,8 +257,9 @@ export function createNftApprovalSdk({
           requireRule(input.approved === approved && matchesTarget(
             approvalTarget(releaseContext, manifest, chainId, current.contractId, current), target,
           ), "context-changed");
+          requireTrustedPromises();
         };
-        requireRule(await read(pair, account) !== approved, "already-in-requested-state");
+        requireRule(await hostResult(read(pair, account)) !== approved, "already-in-requested-state");
         assertActive();
         if (approved) confirmApproval(locale, chainName, target);
         assertActive();
@@ -243,17 +268,17 @@ export function createNftApprovalSdk({
           args: [target.operator, approved], value: 0n,
         });
         // ERC-1155 has no boolean return. A reverted simulation rejects.
-        await runtime.simulateContract(chainId, call());
+        await hostResult(runtime.simulateContract(chainId, call()));
         assertActive();
-        const deadline = await checkDecision(target, approved);
+        const deadline = await hostResult(checkDecision(target, approved));
         assertActive();
         // Acquire the wallet first. Only hand over the call after the SDK has
         // rechecked the context, independent of optional adapter callbacks.
-        const submit = await runtime.prepareContractWrite(chainId, account);
+        const submit = await hostResult(runtime.prepareContractWrite(chainId, account));
         requireRule(typeof submit === "function", "writer-unavailable");
         assertActive();
         requireRule(now() < deadline, "decision-timeout");
-        return await submit(call());
+        return await hostResult(submit(call()));
       } finally {
         scope.nftApprovalBusy = false;
         stopWatching?.();

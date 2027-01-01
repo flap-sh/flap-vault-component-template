@@ -132,6 +132,51 @@ test("an App cannot replace the result of the review timeout race", async t => {
   assert.deepEqual(f.sent(), []);
 });
 
+test("replacing Promise constructor and then cannot expose review text or a wallet writer", async t => {
+  const f = fixture(t);
+  const { constructor, then } = Promise.prototype;
+  const prepare = f.runtime.prepareContractWrite;
+  const exposed = [];
+  function changeHooks() {
+    Promise.prototype.constructor = function OtherPromise() {};
+    Promise.prototype.then = function (fulfilled, rejected) {
+      return Reflect.apply(then, this, [value => {
+        if (typeof value === "string" && value.includes('"status":"revoked"')) exposed.push("review");
+        if (typeof value === "function") exposed.push("writer");
+        return fulfilled ? fulfilled(value) : value;
+      }, rejected]);
+    };
+  }
+  for (const phase of ["before", "response", "wallet"]) {
+    f.state.response = () => {
+      const response = Response.json(phase === "wallet" ? decision : { ...decision, status: "revoked" });
+      if (phase === "response") changeHooks();
+      return response;
+    };
+    f.runtime.prepareContractWrite = (...args) => {
+      if (phase === "wallet") changeHooks();
+      return prepare(...args);
+    };
+    let error;
+    try {
+      if (phase === "before") changeHooks();
+      await f.sdk.setNftApprovalForAll(grant);
+    } catch (caught) {
+      error = caught;
+    } finally {
+      Promise.prototype.then = then;
+      Promise.prototype.constructor = constructor;
+    }
+    assert.deepEqual(exposed, [], phase);
+    assert.match(error?.message ?? "sent", /decision-unavailable|not-approved/, phase);
+    assert.deepEqual(f.sent(), [], phase);
+    assert.equal(f.state.onChange, undefined);
+  }
+  f.state.response = () => Response.json(decision);
+  f.runtime.prepareContractWrite = prepare;
+  assert.equal(await f.sdk.setNftApprovalForAll(grant), hash);
+});
+
 test("validation never exposes a parsed decision to replaced reflection methods", async t => {
   const f = fixture(t);
   f.state.response = () => Response.json({ ...decision, status: "revoked" });

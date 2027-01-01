@@ -251,6 +251,44 @@ test("approval validation globals and inherited thenables cannot be changed via 
   `, null)), []);
 });
 
+test("shared prototypes remain protected after reassignment, destructuring and instance lookup", (t) => {
+  const check = fixture(t);
+  const cases = [
+    'let P; P = Promise; P.prototype.then = replacement;',
+    'const [p] = [Promise.prototype]; p.then = replacement;',
+    'const p = Object.getPrototypeOf(Promise.resolve()); p.then = replacement;',
+    'let P = Local; P = Promise; const proto = P.prototype; delete proto.then;',
+    'let p; [p] = [Promise.prototype]; Reflect.set(p, "then", replacement);',
+    'let p; ({ prototype: p } = Promise); p.then = replacement;',
+    'const list = [null, Promise]; const [, {prototype: p}] = list; Object.assign(p, methods);',
+    'let P = Local; if (condition) P = Promise; P.prototype.then = replacement;',
+    'let P = Promise; const Q = P; P = Local; Q.prototype.then = replacement;',
+    'let set; set = Reflect.set; set(Promise.prototype, "then", replacement);',
+    'const [get] = [Object.getPrototypeOf]; const task = Promise.resolve(); get(task).then = replacement;',
+    'const pair = [Object.getPrototypeOf, Promise.resolve()]; const [get, task] = pair; get(task).then = replacement;',
+    'const task = Promise.resolve(); task.__proto__.then = replacement;',
+    'let P; function write() { P.prototype.then = replacement; } P = Promise; write();',
+    'const decoder = new TextDecoder(); Reflect.getPrototypeOf(decoder).decode = replacement;',
+    'function write(P: any) { P = Promise; P.prototype.then = replacement; }',
+  ];
+  const blocked = (source) => network(check(source, null)).some((item) => item.ruleId === "forbidden-api/browser-global-escape");
+  assert.deepEqual(cases.filter((source) => !blocked(source)), []);
+  assert.deepEqual(network(check(`
+    let P = Promise; P = Local; P.prototype.then = replacement;
+    const [p] = [local, Promise.prototype]; p.then = replacement;
+    const holder = { value: Promise }; holder.value = Local;
+    const list = [Promise.prototype]; list[0] = local;
+    const task = Promise.resolve(); task.then = replacement;
+    const then = Object.getPrototypeOf(task).then;
+    function localWrite(Promise: any) {
+      let P; P = Promise; P.prototype.then = replacement;
+      const p = Object.getPrototypeOf(Promise.resolve()); p.then = replacement;
+    }
+    { let P; P = Promise; } { let P = Local; P.prototype.then = replacement; }
+    let x, y; x = y; y = x; x.field = value;
+  `, null)), []);
+});
+
 test("local fetch assignments and property writes leave a declared static global fetch eligible for review", (t) => {
   const check = fixture(t);
   const result = check(`

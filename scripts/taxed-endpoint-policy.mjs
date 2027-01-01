@@ -50,62 +50,134 @@ const mutationMethods = new Set([
   "assign", "defineProperty", "defineProperties", "deleteProperty", "set", "setPrototypeOf",
 ]);
 
-// Imported modules can replace the globals used by other components or the SDK,
-// even if the module itself never makes a request.
-export function collectQueryGlobalMutationIssues(sourceFile, ts, isGlobal, file, { resolveDeclaration, resolvePropertyKey } = {}) {
-  const issues = [];
-  const reported = new Set();
+const isReflection = (path) => path?.[0] === "Object" || path?.[0] === "Reflect";
+
+function globalReferences(sourceFile, ts, isGlobal, { resolveBinding, resolvePropertyKey } = {}) {
   const isMember = (node) => ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node);
-  const isReflection = (path) => path?.[0] === "Object" || path?.[0] === "Reflect";
   const computedKey = (expression) => {
     const key = unwrap(expression, ts);
-    return key && ts.isStringLiteralLike(key) ? key.text : resolvePropertyKey?.(key);
+    return key && (ts.isStringLiteralLike(key) || ts.isNumericLiteral(key)) ? key.text : resolvePropertyKey?.(key);
   };
-  const bindingPath = (name, local) => {
-    if (ts.isIdentifier(name)) return name.text === local ? [] : null;
-    if (ts.isObjectBindingPattern(name)) {
-      for (const element of name.elements) {
-        if (element.dotDotDotToken) continue; // Rest creates a new object.
-        const path = bindingPath(element.name, local);
-        if (!path) continue;
-        const key = element.propertyName ?? element.name;
-        return [ts.isComputedPropertyName(key) ? computedKey(key.expression) : key.text, ...path];
+  // Both declarations and assignments can destructure an alias. A rest
+  // target is still a write, but receives a fresh collection.
+  const targets = (node, visit, keys = []) => {
+    node = unwrap(node, ts);
+    const child = (key) => keys && [...keys, key];
+    if (ts.isIdentifier(node) || isMember(node)) visit(node, keys);
+    else if (ts.isArrayBindingPattern(node) || ts.isArrayLiteralExpression(node)) {
+      node.elements.forEach((element, index) => targets(element, visit, child(index)));
+    } else if (ts.isObjectBindingPattern(node) || ts.isObjectLiteralExpression(node)) {
+      for (const property of node.elements ?? node.properties) {
+        if (ts.isSpreadAssignment(property)) targets(property.expression, visit, null);
+        else if (ts.isBindingElement(property) || ts.isShorthandPropertyAssignment(property) || ts.isPropertyAssignment(property)) {
+          const key = property.propertyName ?? property.name;
+          const name = ts.isComputedPropertyName(key) ? computedKey(key.expression) : key.text;
+          targets(ts.isPropertyAssignment(property) ? property.initializer : property, visit, child(name));
+        }
+      }
+    } else if (ts.isBindingElement(node) || ts.isShorthandPropertyAssignment(node)) {
+      targets(node.name, visit, node.dotDotDotToken ? null : keys);
+    } else if (ts.isSpreadElement(node)) targets(node.expression, visit, null);
+    else if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) targets(node.left, visit, keys);
+  };
+
+  // Index by the lexical binding, never by the spelling of a local variable.
+  const writes = new Map();
+  const indexWrites = (node) => {
+    const declaration = ts.isVariableDeclaration(node) || ts.isParameter(node);
+    const assignment = ts.isBinaryExpression(node) && [ts.SyntaxKind.EqualsToken, ts.SyntaxKind.BarBarEqualsToken,
+      ts.SyntaxKind.AmpersandAmpersandEqualsToken, ts.SyntaxKind.QuestionQuestionEqualsToken].includes(node.operatorToken.kind);
+    const value = declaration ? node.initializer : assignment && node.right;
+    if (value) {
+      const statement = declaration ? node.parent.parent : node.parent;
+      const block = (ts.isVariableStatement(statement) || (ts.isExpressionStatement(statement)
+        && node.operatorToken?.kind === ts.SyntaxKind.EqualsToken)) ? statement.parent : null;
+      targets(declaration ? node.name : node.left, (id, keys) => {
+        const binding = keys && ts.isIdentifier(id) && resolveBinding?.(id);
+        if (!binding) return;
+        if (!writes.has(binding)) writes.set(binding, []);
+        writes.get(binding).push({ value, keys, block });
+      });
+    }
+    ts.forEachChild(node, indexWrites);
+  };
+  indexWrites(sourceFile);
+
+  const prototypeKey = Symbol("prototype lookup");
+  const owner = (node) => ts.findAncestor(node, ts.isFunctionLike);
+  // Follow only the requested path. Normal writes to an instance do not
+  // mutate its shared prototype, and ordinary calls return unrelated values.
+  const globalPath = (expression, keys = [], seen = new Map()) => {
+    const node = unwrap(expression, ts);
+    if (!node) return null;
+    if (ts.isIdentifier(node)) {
+      if (isGlobal(node)) return protectedGlobals.has(node.text) ? [node.text, ...keys] : null;
+      // An active reference breaks cycles. Reuse a completed lookup only for
+      // the same path, since one tuple can provide several different aliases.
+      const cached = seen.get(node);
+      if (cached === null) return null;
+      if (cached && keys.length === cached.keys.length && keys.every((key, i) => key === cached.keys[i])) return cached.path;
+      seen.set(node, null);
+      const sources = writes.get(resolveBinding?.(node)) ?? [];
+      let path = null;
+      for (let i = sources.length - 1; i >= 0; i--) {
+        const source = sources[i];
+        if (source.value.end > node.pos && owner(source.value) === owner(node)) continue;
+        path = globalPath(source.value, [...source.keys, ...keys], seen);
+        if (path) break;
+        // A direct assignment in our enclosing block replaces older values.
+        // Conditional writes and writes in closures are only possible sources.
+        const block = source.block;
+        if (block && (ts.isBlock(block) || ts.isSourceFile(block)) && block.pos <= node.pos
+            && node.end <= block.end && source.value.end <= node.pos) break;
+      }
+      seen.set(node, { keys, path });
+      return path;
+    }
+    if (isMember(node)) {
+      const key = node.name?.text ?? computedKey(node.argumentExpression);
+      return globalPath(node.expression, [key === "__proto__" ? prototypeKey : key, ...keys], seen);
+    }
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+      return globalPath(node.right, keys, seen);
+    }
+    const prototypeOf = (name) => keys[0] === prototypeKey ? [name, "prototype", ...keys.slice(1)] : null;
+    if (ts.isArrayLiteralExpression(node)) {
+      if (keys[0] === prototypeKey) return prototypeOf("Array");
+      if (/^\d+$/.test(keys[0])) return globalPath(node.elements[keys[0]], keys.slice(1), seen);
+    }
+    if (ts.isObjectLiteralExpression(node) && keys[0] != null) {
+      if (keys[0] === prototypeKey) return prototypeOf("Object");
+      const prop = node.properties.find((entry) => entry.name?.text === keys[0]);
+      if (prop && (ts.isPropertyAssignment(prop) || ts.isShorthandPropertyAssignment(prop))) {
+        return globalPath(prop.initializer ?? prop.name, keys.slice(1), seen);
+      }
+    }
+    if (ts.isNewExpression(node) || ts.isCallExpression(node)) {
+      const method = globalPath(node.expression, [], seen);
+      if (!method) return null;
+      if (ts.isNewExpression(node) || method[0] === "Promise") return prototypeOf(method[0]);
+      if (!isReflection(method) || node.arguments.length !== 1) return null;
+      if (method.length === 3 && method[2] === "bind" && mutationMethods.has(method[1])) return [...method.slice(0, 2), ...keys];
+      if (method.length === 2 && method[1] === "getPrototypeOf") {
+        return globalPath(node.arguments[0], [prototypeKey, ...keys], seen);
       }
     }
     return null;
   };
-  // Resolve both the object being changed and calls to aliased mutators.
-  // An ordinary call such as Object.create(null) returns a separate object.
-  const globalPath = (expression, seen = new Set()) => {
-    const node = unwrap(expression, ts);
-    if (!node || seen.has(node)) return null;
-    seen.add(node);
-    if (ts.isIdentifier(node)) {
-      if (isGlobal(node)) return protectedGlobals.has(node.text) ? [node.text] : null;
-      const declaration = resolveDeclaration?.(node);
-      if (!declaration?.initializer) return null;
-      const base = globalPath(declaration.initializer, seen);
-      const path = base && bindingPath(declaration.name, node.text);
-      return path && [...base, ...path];
-    }
-    if (isMember(node)) {
-      const base = globalPath(node.expression, seen);
-      return base && [...base, node.name?.text ?? computedKey(node.argumentExpression)];
-    }
-    if (ts.isCallExpression(node) && node.arguments.length === 1) {
-      const method = globalPath(node.expression, seen);
-      if (!isReflection(method)) return null;
-      if (method.length === 3 && method[2] === "bind" && mutationMethods.has(method[1])) return method.slice(0, 2);
-      const arg = unwrap(node.arguments[0], ts);
-      if (method.length === 2 && method[1] === "getPrototypeOf" && ts.isObjectLiteralExpression(arg)
-          && !arg.properties.length) return ["Object", "prototype"];
-    }
-    return null;
-  };
+  return { targets, globalPath, isMember };
+}
+
+// Imported modules can replace the globals used by other components or the SDK,
+// even if the module itself never makes a request.
+export function collectQueryGlobalMutationIssues(sourceFile, ts, isGlobal, file, options) {
+  const issues = [];
+  const reported = new Set();
+  const { targets, globalPath, isMember } = globalReferences(sourceFile, ts, isGlobal, options);
   const checkMutation = (target, mutateObject = false) => {
     // Reassigning a local binding does not change the object it used to point to.
     if (!mutateObject && ts.isIdentifier(target) && !isGlobal(target)) return;
-    const root = globalPath(target)?.[0];
+    const root = globalPath(!mutateObject && isMember(target) ? target.expression : target)?.[0];
     if (!root || reported.has(target)) return;
     reported.add(target);
     issues.push({
@@ -123,22 +195,7 @@ export function collectQueryGlobalMutationIssues(sourceFile, ts, isGlobal, file,
     const list = unwrap(args[1], ts);
     return method[2] === "apply" && ts.isArrayLiteralExpression(list) ? list.elements : [];
   };
-  const assigned = (target) => {
-    target = unwrap(target, ts);
-    if (!target) return;
-    if (ts.isIdentifier(target) || isMember(target)) {
-      checkMutation(target);
-    } else if (ts.isObjectLiteralExpression(target)) {
-      for (const property of target.properties) {
-        if (ts.isShorthandPropertyAssignment(property)) assigned(property.name);
-        else if (ts.isPropertyAssignment(property)) assigned(property.initializer);
-        else if (ts.isSpreadAssignment(property)) assigned(property.expression);
-      }
-    } else if (ts.isArrayLiteralExpression(target)) {
-      for (const element of target.elements) assigned(element);
-    } else if (ts.isSpreadElement(target)) assigned(target.expression);
-    else if (ts.isBinaryExpression(target) && target.operatorToken.kind === ts.SyntaxKind.EqualsToken) assigned(target.left);
-  };
+  const assigned = (target) => targets(target, (node) => checkMutation(node));
   const visit = (node) => {
     if (ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment) {
       assigned(node.left);

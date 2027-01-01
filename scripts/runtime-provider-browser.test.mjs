@@ -901,6 +901,24 @@ export const switchChain=async()=>{};export const disconnect=()=>{};`;
      TextDecoder.prototype.decode = decode;
      ReadableStreamDefaultReader.prototype.read = read;
    }
+   // Change both hooks while the real fetch is in flight. Even a positive
+   // response must fail closed, and restoring the hooks must allow a retry.
+   const enteredReview = Promise.withResolvers();
+   const continueReview = Promise.withResolvers();
+   globalThis.waitForDecision = () => { enteredReview.resolve(); return continueReview.promise; };
+   const inFlight = request();
+   await Promise.race([enteredReview.promise, inFlight.then(message => { throw new Error("Review did not start: " + message); })]);
+   const { constructor, then } = Promise.prototype;
+   try {
+     Promise.prototype.constructor = function OtherPromise() {};
+     Promise.prototype.then = function (...args) { return Reflect.apply(then, this, args); };
+     continueReview.resolve();
+     failures.promiseHooks = await inFlight;
+   } finally {
+     Promise.prototype.constructor = constructor;
+     Promise.prototype.then = then;
+     delete globalThis.waitForDecision;
+   }
    const success = await request();
    // Change away and back after the decision, while Wagmi is acquiring the client.
    env.waitForWallet = async () => {
@@ -937,7 +955,8 @@ export const switchChain=async()=>{};export const disconnect=()=>{};`;
  });
  assert(approval.hidden);
  assert.equal(approval.ambientCalls, 0);
- assert.equal(reviewRequests, 10);
+ assert.equal(reviewRequests, 11);
+ assert.match(approval.failures.promiseHooks, /decision-unavailable/);
  assert.match(approval.failures.noWatcher, /account-observation-unavailable/);
  assert.match(approval.failures.legacyWriter, /writer-unavailable/);
  assert.match(approval.failures.walletAcquisition, /context-changed/);

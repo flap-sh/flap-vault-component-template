@@ -4152,10 +4152,7 @@ function checkCode(vaultDir, manifest, i18n, manifestLocales) {
     issues.push(...collectQueryGlobalMutationIssues(querySourceFile, ts,
       (identifier) => !hasVisibleLexicalBinding(identifier, querySourceFile, queryBindings), rel, {
         resolvePropertyKey,
-        resolveDeclaration(identifier) {
-          const binding = resolveVisibleLexicalBinding(identifier, querySourceFile, queryBindings);
-          return binding && ts.isVariableDeclaration(binding.node) ? binding.node : null;
-        },
+        resolveBinding: (identifier) => resolveVisibleLexicalBinding(identifier, querySourceFile, queryBindings),
       }));
     const directFetchUsages = collectDirectFetchUsages(content, rel, declaredFetchUrls, manifest.endpoints);
     const allowedDirectFetchTargetRanges = directFetchUsages.filter((usage) => usage.allowed && usage.targetRange).map((usage) => usage.targetRange);
